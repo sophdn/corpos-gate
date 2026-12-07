@@ -127,7 +127,8 @@ func Run(ctx context.Context, cfg *Config, runTier Tier, env RunEnv, skip []stri
 			fmt.Fprintf(out, "[corpos-gate]   error: %v\n", r.Err)
 			return results, false, fmt.Errorf("check %q could not run: %w", r.Name, r.Err)
 		}
-		if !r.OK && !r.Skipped {
+		switch {
+		case !r.OK && !r.Skipped:
 			ok = false
 			if r.Output != "" {
 				fmt.Fprintf(out, "[corpos-gate]   %s\n", r.Output)
@@ -135,7 +136,10 @@ func Run(ctx context.Context, cfg *Config, runTier Tier, env RunEnv, skip []stri
 			if !env.KeepGoing {
 				return results, false, nil
 			}
-		} else if r.OK && !r.Skipped && r.Report && r.Output != "" {
+		case r.Skipped && r.Output != "":
+			// Name why it skipped, so a SKIP is never mistaken for a run.
+			fmt.Fprintf(out, "[corpos-gate]   skipped: %s\n", r.Output)
+		case r.OK && !r.Skipped && r.Report && r.Output != "":
 			// A report-only check (e.g. mutation) always passes but its
 			// Output IS the report — surface it, or the run nobody reads
 			// would produce nothing visible.

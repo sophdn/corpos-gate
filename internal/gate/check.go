@@ -9,15 +9,34 @@ import (
 
 // Result is the outcome of running a single Check.
 type Result struct {
-	Name     string        // check name, e.g. "format", "coverage", a custom name
-	Tier     Tier          // the tier the check is registered at
-	OK       bool          // true if the check passed (a skipped check is also OK)
-	Skipped  bool          // true if the check was skipped (e.g. tool absent)
-	Output   string        // captured combined stdout+stderr / explanatory text
-	Report   bool          // true if Output is a report to surface even when OK (e.g. mutation)
-	Err      error         // non-nil only on an infrastructure failure to run
-	Duration time.Duration // wall-clock time the check took
+	Name    string // check name, e.g. "format", "coverage", a custom name
+	Tier    Tier   // the tier the check is registered at
+	OK      bool   // true if the check passed (a skipped check is also OK)
+	Skipped bool   // true if the check was skipped (e.g. tool absent)
+	// NoCache marks a result that depends on state the verdict cache key
+	// does not cover, so a run containing it must not be stored as a cached
+	// pass. A custom check's skip sets it.
+	NoCache bool
+	Output  string // captured combined stdout+stderr / explanatory text
+	// Shortfalls lists each coverage floor a failing coverage check missed
+	// (the aggregate and every package below its floor), so the last-run
+	// summary can name the package and its margin without parsing Output.
+	Shortfalls []CoverageShortfall
+	Report     bool          // true if Output is a report to surface even when OK (e.g. mutation)
+	Err        error         // non-nil only on an infrastructure failure to run
+	Duration   time.Duration // wall-clock time the check took
 }
+
+// CoverageShortfall is one coverage floor a run missed. Package is an import
+// path, or AggregateCoverage for the whole-run total.
+type CoverageShortfall struct {
+	Package string  `json:"package"`
+	Percent float64 `json:"percent"`
+	Floor   float64 `json:"floor"`
+}
+
+// AggregateCoverage is the CoverageShortfall.Package of the aggregate floor.
+const AggregateCoverage = "(aggregate)"
 
 // Check is one gate step. Run must be deterministic in its command
 // construction — all IO flows through the injected RunEnv.Run so the

@@ -337,6 +337,7 @@ func runCoverage(ctx context.Context, env RunEnv, name string, tier Tier, unit U
 	} else {
 		res.OK = false
 		res.Output = fmt.Sprintf("coverage %.1f%% < %g%% floor", measured, floor)
+		res.Shortfalls = append(res.Shortfalls, CoverageShortfall{Package: AggregateCoverage, Percent: measured, Floor: floor})
 	}
 
 	// Per-package floor, when configured. Runs even if the aggregate
@@ -366,6 +367,7 @@ func runCoverage(ctx context.Context, env RunEnv, name string, tier Tier, unit U
 			b.WriteString(":")
 			for _, p := range below {
 				fmt.Fprintf(&b, "\n  %6.1f%% (min %d%%)  %s", p.Percent, p.Floor, p.Package)
+				res.Shortfalls = append(res.Shortfalls, CoverageShortfall{Package: p.Package, Percent: p.Percent, Floor: float64(p.Floor)})
 			}
 			res.Output += b.String()
 		} else {

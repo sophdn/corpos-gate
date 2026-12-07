@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	yaml "go.yaml.in/yaml/v3"
@@ -181,6 +182,32 @@ type Custom struct {
 	Name string `yaml:"name"`
 	Cmd  string `yaml:"cmd"`
 	Tier string `yaml:"tier"`
+	// Env names the environment variables the command's verdict depends on
+	// (e.g. the path of a sibling checkout the check reads). Their values join
+	// the verdict cache key, so a change in one is a new input: it is never
+	// served a cached pass from the old value, and a fail-then-pass across the
+	// change is not reported as a flake.
+	Env []string `yaml:"env,omitempty"`
+}
+
+// envNameRE is a POSIX environment variable name.
+var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// EnvInputs returns the sorted, de-duplicated union of the env vars every
+// custom check declares as an input. It is never nil.
+func (c *Config) EnvInputs() []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, cu := range c.Custom {
+		for _, name := range cu.Env {
+			if !seen[name] {
+				seen[name] = true
+				out = append(out, name)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // knownStacks and knownChecks bound the config's vocabulary. `go`, `ts`,
@@ -320,6 +347,11 @@ func validateCustom(i int, cu Custom) error {
 	}
 	if _, err := ParseTier(cu.Tier); err != nil {
 		return fmt.Errorf("custom %q: %w", cu.Name, err)
+	}
+	for _, name := range cu.Env {
+		if !envNameRE.MatchString(name) {
+			return fmt.Errorf("custom %q: env %q is not a variable name", cu.Name, name)
+		}
 	}
 	return nil
 }

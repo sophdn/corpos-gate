@@ -71,7 +71,7 @@ what it detected and where each threshold came from.
 check's command construction is unit-tested with a fake runner that records the
 calls and spawns no process. The external dependencies are a YAML parser
 and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
-and per-package (currently 97.9% overall; `internal/gate` 98.2%,
+and per-package (currently 97.7% overall; `internal/gate` 98.3%,
 `cmd/corpos-gate` 96.6%, `internal/scan` 97.8%, `internal/gitenv` and
 `internal/langpolicy` 100%). Reproduce with:
 
@@ -151,6 +151,78 @@ corpos-gate run  --tier=pre-commit
 
 Emergency bypass is git-native (`git commit --no-verify`); the hooks do nothing
 to defeat it.
+
+## What a run leaves behind
+
+### The verdict cache
+
+One change is often gated several times on the same tree: a manual run, the
+commit hook, the push hook. A green run inside a git repo therefore records a
+pass, keyed on everything that decides the verdict:
+
+- the working tree, untracked files included, as the checks see it on disk;
+- the staged tree and the `HEAD` tree;
+- the bytes of `gate.yml`;
+- the gate binary itself (with its version stamps blanked, so a rebuild of the
+  same source matches);
+- the tier and the set of skipped checks;
+- the values of the environment variables custom checks declare (see below).
+
+A later run with the same key prints `cached PASS` and exits 0 without running
+a check. A pass at a wider tier satisfies a narrower one: a `pre-push` pass
+covers `pre-commit`, never the reverse. Failures are never cached, a record
+expires after 12 hours, and a run whose tree changed while the checks ran is not
+cached. When `CI` is set, the gate neither reads nor writes the cache.
+`--no-cache` forces a full run and still records the pass.
+
+The pass records live under the repository's shared git dir
+(`<git-common-dir>/corpos-gate/passes/`), so a linked worktree with an identical
+tree reuses a pass from another worktree.
+
+### `last-run.json` and failure logs
+
+Every run writes `<git-dir>/corpos-gate/last-run.json` and names it on its
+last line. `<git-dir>` is the per-worktree git dir, so worktrees never share
+these files. The summary holds the tier, the verdict (`pass`, `fail`, `error`
+or `cached-pass`), each check's status (`PASS`, `FAIL`, `SKIP` with its
+reason, `ERROR`, `NOT-RUN` or `CACHED`) and duration, the first failing check
+and its error lines, each missed coverage floor with its margin, and two
+metrics: `coverage_pct` and `mutation_score`, parsed from the coverage and
+mutation checks' output, or `-1` when that check did not run or printed no
+value.
+
+A failing run also keeps its full output under
+`<git-dir>/corpos-gate/failures/` for 14 days, and prints that path. If a later
+run of the same inputs passes, the gate prints a flake line naming the check
+and the saved log, so a fail-then-pass on an unchanged tree leaves evidence
+instead of being retried away.
+
+### Running some checks: `--skip` and `--only`
+
+`--skip=a,b` drops checks from the tier's plan. `--only=a,b` keeps the named
+checks and drops every other check in the tier, so one check can be re-run with
+the gate's own config. A name `--only` gives that is not in the tier's plan is
+a usage error (exit 2), and the two flags cannot be combined. Both work on
+`plan` and `run`, and each skip set is its own cache key.
+
+### Custom checks
+
+A `custom:` entry runs a shell command at a tier and fails on a non-zero exit:
+
+```yaml
+custom:
+  - { name: types-fresh, cmd: "scripts/check-types.sh", tier: pre-commit, env: [SIBLING_DIR] }
+```
+
+`env` lists the environment variables the command's verdict depends on. Their
+values join the cache key, as a short digest so no value is stored, so a run
+under another value is never served the old pass and a fail-then-pass across
+the change is not called a flake.
+
+A custom check that exits 0 and prints a line starting with `GATE-SKIP:`
+reports `SKIP` instead of `PASS`, with the rest of that line as the reason.
+A skip is never cached, because why a script skipped (a missing tool, say)
+is outside the cache key. A non-zero exit is still a failure, marker or not.
 
 ## Standalone checks
 
@@ -306,7 +378,7 @@ PATH="/tmp:$PATH" ./examples/demo.sh
 | `internal/langpolicy` | The language-policy checker: parses `.language-policy.toml` and decides, per committed file, whether its language is allowed there. Pure, no IO. |
 | `internal/gitenv` | One definition of the git-environment scrubbing every git-invoking call needs, so a command runs against the directory it names. |
 | `internal/scan` | The `scan` report: runs jscpd, the repos' own lint and analysis checks, and gocognit through an injected runner, then ranks findings and hotspots and renders the JSON and Markdown report. |
-| `cmd/corpos-gate` | The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, `scan`, and `version`. |
+| `cmd/corpos-gate` | The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, `scan`, and `version`, plus the verdict cache, the `last-run.json` summary and the failure logs a `run` keeps. |
 
 ## Provenance
 

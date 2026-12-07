@@ -4,8 +4,8 @@
 //
 // Usage:
 //
-//	corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>] [--list]
-//	corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>]
+//	corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>] [--list] [--no-cache]
+//	corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
 //	corpos-gate init [dir]
 //	corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
 //	corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
@@ -18,6 +18,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -126,15 +127,21 @@ func usage(w io.Writer) {
 	fmt.Fprint(w, `corpos-gate — stack-agnostic gate orchestrator
 
 Usage:
-  corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>] [--list]
-  corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>]
+  corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>] [--list] [--no-cache]
+  corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
   corpos-gate init [dir]
   corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
   corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
   corpos-gate scan [--repos <a,b>] [--out <dir>] [--top N] [--config <path>]
   corpos-gate version
 
-  run        execute the check plan for the tier; exit 1 on any failure
+  run        execute the check plan for the tier; exit 1 on any failure.
+             A pass is cached by tree + gate.yml + binary + tier + skip set +
+             declared env inputs for 12h, so re-running an unchanged tree
+             prints "cached PASS" (never in CI; --no-cache forces a full run).
+             Every run writes <git-dir>/corpos-gate/last-run.json and names it
+             on its last line; a failure's full output is kept under
+             <git-dir>/corpos-gate/failures/
   plan       print the resolved ordered check plan without executing
   init       install gate-only hooks + a starter gate.yml into a repo (idempotent)
   secrets    scan the staged diff (or, with --history, every commit) for secrets
@@ -148,6 +155,9 @@ Usage:
 
   tiers are a superset: ci ⊃ pre-push ⊃ pre-commit
   --skip  comma-separated check names to omit from the plan (e.g. --skip=vuln)
+  --only  comma-separated check names to keep, omitting every other check in
+          the tier (e.g. --only=vuln re-runs one check with the gate's own
+          config); a name not in the tier's plan is an error; not with --skip
 `)
 }
 
@@ -158,29 +168,51 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	tierStr := fs.String("tier", "pre-commit", "gate tier to run: pre-commit, pre-push, or ci")
 	configPath := fs.String("config", "", "path to gate.yml (default: found by walking up / git root)")
 	skipStr := fs.String("skip", "", "comma-separated check names to omit (e.g. vuln)")
+	onlyStr := fs.String("only", "", "comma-separated check names to keep; every other check in the tier is omitted")
 	list := fs.Bool("list", false, "print the resolved plan without executing (same as `plan`)")
+	noCache := fs.Bool("no-cache", false, "run every check even when this exact tree already passed (the pass is still recorded)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	skip := parseSkip(*skipStr)
 
 	cfg, root, tier, code := loadForCmd(*configPath, *tierStr, stderr)
 	if cfg == nil {
+		return code
+	}
+	skip, code := resolveSkip(cfg, tier, *skipStr, *onlyStr, stderr)
+	if code != 0 {
 		return code
 	}
 	if *list {
 		printPlan(stdout, cfg, tier, skip)
 		return 0
 	}
-
-	env := gate.RunEnv{RepoRoot: root, Out: stdout}
 	planned := gate.Plan(cfg, tier, skip)
+
+	// Verdict cache: an identical tree, gate.yml, gate binary, tier, skip set
+	// and declared env inputs that already passed is not re-gated.
+	// loadForCmd already resolved this path once, so it cannot fail here.
+	cfgPath, _ := findConfig(*configPath)
+	rec := newRunRecorder(root, cfgPath, tier, skip, cfg.EnvInputs(), *noCache, stderr)
+	if rec.serveCached(planned, stdout) {
+		return 0
+	}
+
+	// The run's output is also captured, so a failure's full log survives
+	// the terminal scrollback.
+	var captured bytes.Buffer
+	env := gate.RunEnv{RepoRoot: root, Out: io.MultiWriter(stdout, &captured)}
 	results, ok, err := gate.Run(context.Background(), cfg, tier, env, skip)
 	if err != nil {
 		fmt.Fprintf(stderr, "corpos-gate: [tier=%s] %v\n", tier, err)
+		fmt.Fprintf(&captured, "corpos-gate: [tier=%s] %v\n", tier, err)
+		rec.finish(planned, results, false, err, fmt.Sprintf("[corpos-gate] ERROR — tier=%s: %v", tier, err), captured.String(), stdout)
 		return 1
 	}
-	fmt.Fprintln(stdout, summarize(tier, planned, results, ok))
+	verdict := summarize(tier, planned, results, ok)
+	fmt.Fprintln(stdout, verdict)
+	captured.WriteString(verdict + "\n")
+	rec.finish(planned, results, ok, nil, verdict, captured.String(), stdout)
 	if !ok {
 		return 1
 	}
@@ -244,12 +276,16 @@ func cmdPlan(args []string, stdout, stderr io.Writer) int {
 	tierStr := fs.String("tier", "pre-commit", "gate tier to plan: pre-commit, pre-push, or ci")
 	configPath := fs.String("config", "", "path to gate.yml (default: found by walking up / git root)")
 	skipStr := fs.String("skip", "", "comma-separated check names to omit (e.g. vuln)")
+	onlyStr := fs.String("only", "", "comma-separated check names to keep; every other check in the tier is omitted")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	skip := parseSkip(*skipStr)
 	cfg, _, tier, code := loadForCmd(*configPath, *tierStr, stderr)
 	if cfg == nil {
+		return code
+	}
+	skip, code := resolveSkip(cfg, tier, *skipStr, *onlyStr, stderr)
+	if code != 0 {
 		return code
 	}
 	printPlan(stdout, cfg, tier, skip)
@@ -337,4 +373,44 @@ func findConfig(explicit string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("gate.yml not found (pass --config, or run from within the repo)")
+}
+
+// resolveSkip turns the --skip and --only flags into the skip list the gate
+// core takes. --only keeps the named checks and skips every other check in
+// the tier's plan, so a single-check re-run uses the gate's own config, flags
+// and verdict cache key. A name --only gives that is not in the tier's plan is
+// a usage error (exit 2), as is giving both flags.
+func resolveSkip(cfg *gate.Config, tier gate.Tier, skipStr, onlyStr string, stderr io.Writer) ([]string, int) {
+	skip, only := parseSkip(skipStr), parseSkip(onlyStr)
+	if len(only) == 0 {
+		return skip, 0
+	}
+	if len(skip) > 0 {
+		fmt.Fprintln(stderr, "corpos-gate: --only and --skip cannot be combined")
+		return nil, 2
+	}
+	keep := make(map[string]bool, len(only))
+	for _, n := range only {
+		keep[n] = true
+	}
+	var omit []string
+	for _, e := range gate.Plan(cfg, tier, nil) {
+		if keep[e.Name] {
+			delete(keep, e.Name)
+			continue
+		}
+		omit = append(omit, e.Name)
+	}
+	if len(keep) > 0 {
+		var unknown []string
+		for _, n := range only {
+			if keep[n] {
+				unknown = append(unknown, n)
+			}
+		}
+		fmt.Fprintf(stderr, "corpos-gate: --only names %s, not in the tier=%s plan (see corpos-gate plan --tier=%s)\n",
+			strings.Join(unknown, ", "), tier, tier)
+		return nil, 2
+	}
+	return omit, 0
 }

@@ -320,3 +320,31 @@ func TestResolveVersionUnstampedStaysDefault(t *testing.T) {
 		t.Errorf("(devel) build: got (%q, %q), want to stay unversioned", sha, built)
 	}
 }
+
+// plan --only keeps the named check; a name outside the tier, or --only with
+// --skip, is a usage error.
+func TestPlanOnlyFlag(t *testing.T) {
+	cfg := writeGateYML(t, customOnlyConfig)
+	var out, errb bytes.Buffer
+	if code := runCLI([]string{"plan", "--tier=pre-push", "--only=push-only", "--config", cfg}, &out, &errb); code != 0 {
+		t.Fatalf("plan --only exit = %d (%s)", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "(1 checks)") || !strings.Contains(out.String(), "push-only") || strings.Contains(out.String(), "yes-check") {
+		t.Fatalf("--only=push-only should plan push-only alone:\n%s", out.String())
+	}
+	for _, args := range [][]string{
+		{"plan", "--tier=pre-commit", "--only=push-only"},
+		{"plan", "--tier=pre-push", "--only=nope,push-only"},
+		{"plan", "--tier=pre-push", "--only=push-only", "--skip=yes-check"},
+		{"run", "--tier=pre-commit", "--only=push-only"},
+	} {
+		out.Reset()
+		errb.Reset()
+		if code := runCLI(append(args, "--config", cfg), &out, &errb); code != 2 {
+			t.Fatalf("%v exit = %d, want 2 (%s)", args, code, errb.String())
+		}
+	}
+	if !strings.Contains(errb.String(), "push-only, not in the tier=pre-commit plan") {
+		t.Fatalf("an unknown --only name should be named: %s", errb.String())
+	}
+}
