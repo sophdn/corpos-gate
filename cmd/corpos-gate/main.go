@@ -206,6 +206,19 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	// Serialize concurrent heavy gate runs on this machine: two full test
+	// suites at once double the CPU and disk load and can push timing-bound
+	// tests over their timeouts, false-failing a tree that passes alone. The
+	// lock is taken only for the heavy tiers (pre-push/ci), after the cache
+	// check so a cached run never waits; pre-commit stays lock-free so a fast
+	// commit is never blocked behind a long run.
+	release, lerr := gateLockForTier(tier, stderr)
+	if lerr != nil {
+		fmt.Fprintf(stderr, "corpos-gate: could not acquire the gate lock: %v\n", lerr)
+		return 1
+	}
+	defer release()
+
 	// The run's output is also captured, so a failure's full log survives
 	// the terminal scrollback.
 	var captured bytes.Buffer
