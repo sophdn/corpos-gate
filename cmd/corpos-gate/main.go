@@ -6,6 +6,7 @@
 //
 //	corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>] [--list] [--no-cache]
 //	corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
+//	corpos-gate key  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
 //	corpos-gate pre-push [--config <path>] [--skip <a,b>] [--refuse-remote <a,b>] [<remote> <url>]
 //	corpos-gate init [dir]
 //	corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
@@ -110,6 +111,8 @@ func runCLIIn(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return cmdRun(rest, stdout, stderr)
 	case "pre-push":
 		return cmdPrePush(rest, stdin, stdout, stderr)
+	case "key":
+		return cmdKey(rest, stdout, stderr)
 	case "plan":
 		return cmdPlan(rest, stdout, stderr)
 	case "init":
@@ -141,6 +144,7 @@ func usage(w io.Writer) {
 Usage:
   corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>] [--list] [--no-cache]
   corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
+  corpos-gate key  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
   corpos-gate pre-push [--config <path>] [--skip <a,b>] [--refuse-remote <a,b>] [<remote> <url>]
   corpos-gate init [dir]
   corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
@@ -157,6 +161,10 @@ Usage:
              on its last line; a failure's full output is kept under
              <git-dir>/corpos-gate/failures/
   plan       print the resolved ordered check plan without executing
+  key        print the verdict-cache key run would store a pass under (tree +
+             gate.yml + binary + tier + skip set + declared env), running
+             nothing; a wrapper script uses it to remember its own pass for
+             the same inputs
   pre-push   the body of a git pre-push hook (exec corpos-gate pre-push "$@"):
              skips a push whose every ref is a deletion, refuses a push to a
              remote URL matching --refuse-remote, else runs the pre-push tier

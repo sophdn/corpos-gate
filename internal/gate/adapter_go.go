@@ -214,7 +214,7 @@ func runLint(ctx context.Context, env RunEnv, name string, tier Tier, unit Unit,
 	start := time.Now()
 	bin, prefix := "go", []string{"run", golangciPackage(cc.GolangciVersion)}
 	if cc.GolangciVersion == "" {
-		found := false
+		var found bool
 		bin, found = env.lookup("golangci-lint")
 		if !found {
 			return Result{

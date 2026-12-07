@@ -75,7 +75,7 @@ check's command construction is unit-tested with a fake runner that records the
 calls and spawns no process. The external dependencies are a YAML parser,
 a TOML parser, and `golang.org/x/sys` for the host lock. The suite holds itself
 to a 95% coverage floor, aggregate and per-package (currently 98.2% overall;
-`internal/gate` 98.8%, `cmd/corpos-gate` 96.9%, `internal/scan` 97.8%,
+`internal/gate` 98.8%, `cmd/corpos-gate` 96.8%, `internal/scan` 97.8%,
 `internal/gitenv`, `internal/hostlock` and `internal/langpolicy` 100%).
 Reproduce with:
 
@@ -221,6 +221,13 @@ cached. When `CI` is set, the gate neither reads nor writes the cache.
 The pass records live under the repository's shared git dir
 (`<git-common-dir>/corpos-gate/passes/`), so a linked worktree with an identical
 tree reuses a pass from another worktree.
+
+`corpos-gate key --tier=<tier> [--skip a,b | --only a,b]` prints that key (64
+hex characters) and runs nothing. A wrapper script that runs its own stages
+around the gate can store its own pass under the same key and skip those
+stages on a repeat of the same inputs. It exits 1 outside a git working tree
+and 2 on a usage error. Whether to trust a remembered pass is the wrapper's
+decision; the gate itself never trusts one under `CI`.
 
 ### `last-run.json` and failure logs
 
@@ -530,7 +537,7 @@ PATH="/tmp:$PATH" ./examples/demo.sh
 | `internal/gitenv` | One definition of the git-environment scrubbing every git-invoking call needs, so a command runs against the directory it names. |
 | `internal/scan` | The `scan` report: runs jscpd, the repos' own lint and analysis checks, and gocognit through an injected runner, then ranks findings and hotspots and renders the JSON and Markdown report. |
 | `internal/hostlock` | The exclusive host-wide file lock (flock on unix, LockFileEx on Windows) that serializes heavy gate runs, with a delayed waiting notice and a hook that lets a nested run skip its parent's lock. |
-| `cmd/corpos-gate` | The CLI: `run`, `plan`, `pre-push`, `init`, `secrets`, `langpolicy`, `scan`, `coverage`, and `version`, plus the verdict cache, the `last-run.json` summary, the failure logs a `run` keeps, and the gate lock. |
+| `cmd/corpos-gate` | The CLI: `run`, `plan`, `key`, `pre-push`, `init`, `secrets`, `langpolicy`, `scan`, `coverage`, and `version`, plus the verdict cache, the `last-run.json` summary, the failure logs a `run` keeps, and the gate lock. |
 
 ## Provenance
 
