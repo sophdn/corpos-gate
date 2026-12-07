@@ -43,8 +43,8 @@ as mutation testing. A `pre-push` run always includes the pre-commit checks, so
 a check can never be skipped by running a higher tier.
 
 **Per-stack adapters that run the app's own tools.** The Go adapter runs
-`gofmt`, `go vet`, `golangci-lint`, `go build`, and `go test` with a coverage
-floor. The TypeScript adapter runs `tsc`, `eslint`, and the project's `vitest`
+`gofmt`, `go vet`, `golangci-lint`, `deadcode`, `nilaway`, `go build`, and
+`go test` with a coverage floor. The TypeScript adapter runs `tsc`, `eslint`, and the project's `vitest`
 or `jest`, gating on the four istanbul coverage metrics. The Python adapter runs
 `ruff` and `pytest` with a coverage floor. What happens when a needed tool is
 absent depends on the adapter: the Go and Python adapters report `SKIP` with an
@@ -71,7 +71,7 @@ what it detected and where each threshold came from.
 check's command construction is unit-tested with a fake runner that records the
 calls and spawns no process. The external dependencies are a YAML parser
 and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
-and per-package (currently 97.7% overall; `internal/gate` 98.1%,
+and per-package (currently 97.9% overall; `internal/gate` 98.2%,
 `cmd/corpos-gate` 96.1%, `internal/gitenv` and `internal/langpolicy` 100%). Reproduce with:
 
 ```sh
@@ -96,6 +96,30 @@ only Go to build.
   Without a pin, the check uses the `golangci-lint` on `PATH` or under
   `$(go env GOPATH)/bin`, and fails if it is absent: a lint stage that passes
   because the linter never ran would hide every finding.
+- **Go dead code and nil safety** — the `deadcode` and `nilaway` checks are
+  whole-program analyses that run after lint. Each needs its version pinned
+  (`deadcode_version`, `nilaway_version`); the gate runs exactly that release
+  via `go run`, and an enabled check without its pin is a config error.
+  `deadcode` is strict: tests are not roots, so code only tests reach is
+  reported (delete it, or move it into a `_test.go` file). It ignores the go
+  command's own notices, such as `go: downloading ...` on a cold module cache,
+  and fails on any other line it does not recognise. `nilaway` is scoped to the
+  unit's own module and fails on findings unless `report_only: true` is set.
+  Both take `exemptions`, unit-relative paths each with a required reason. A
+  `deadcode` exemption ending in `.go` names a single file; `nilaway` exempts
+  whole packages only:
+
+  ```yaml
+  checks:
+    deadcode:
+      enabled: true
+      tier: pre-commit
+      deadcode_version: v0.50.0
+      exemptions:
+        - { path: internal/legacy, reason: "kept as a parity reference" }
+        - { path: internal/plan/planner.go, reason: "not wired yet" }
+    nilaway: { enabled: true, tier: pre-commit, nilaway_version: v0.0.0-20260918162853-acb8859b9031 }
+  ```
 - **TypeScript** — the adapter drives `tsc` (typecheck), `eslint` (lint), and
   the project's `vitest` or `jest` (coverage), each via `npx --no-install`.
 - **Python** — the adapter drives `ruff` (format + lint), `mypy` (typecheck),

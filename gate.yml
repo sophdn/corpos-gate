@@ -10,6 +10,11 @@ checks:
   format: { enabled: true, tier: pre-commit }
   vet:    { enabled: true, tier: pre-commit }
   lint:   { enabled: true, tier: pre-commit, golangci_version: v2.14.0 }
+  # Whole-program analyses, each run pinned via `go run`. deadcode is strict
+  # (tests are not roots); nilaway is module-scoped and blocking. Neither
+  # lists an exemption: fix a finding in the code.
+  deadcode: { enabled: true, tier: pre-commit, deadcode_version: v0.50.0 }
+  nilaway:  { enabled: true, tier: pre-commit, nilaway_version: v0.0.0-20260918162853-acb8859b9031 }
   build:  { enabled: true, tier: pre-commit }
   # coverage runs `go test -coverprofile ./...`, so `test` stays off (it would
   # run the same suite twice). package_floor holds EVERY package to the bar on

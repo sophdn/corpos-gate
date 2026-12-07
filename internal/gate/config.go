@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -114,6 +115,22 @@ type CheckConfig struct {
 	// instead of the binary on PATH, so the linter always matches the
 	// repo's config. Empty → the PATH binary, and a missing binary fails.
 	GolangciVersion string `yaml:"golangci_version,omitempty"`
+	// DeadcodeVersion pins golang.org/x/tools/cmd/deadcode for the Go deadcode
+	// check, run via `go run`. Required when the check is enabled.
+	DeadcodeVersion string `yaml:"deadcode_version,omitempty"`
+	// NilawayVersion pins go.uber.org/nilaway/cmd/nilaway for the Go nilaway
+	// check, run via `go run`. Required when the check is enabled.
+	NilawayVersion string `yaml:"nilaway_version,omitempty"`
+	// Exemptions, on the deadcode and nilaway checks, lists unit-relative paths
+	// the check sets aside, each with the reason it is set aside. deadcode drops
+	// findings under a package path, or in one file when the path ends in .go;
+	// nilaway excludes the package from analysis (package paths only).
+	// A reasonless exemption is a config error: an unexplained carve-out is the
+	// silent erosion the check exists to stop.
+	Exemptions []PathExemption `yaml:"exemptions,omitempty"`
+	// ReportOnly, on the nilaway check, surfaces findings as a report without
+	// failing the gate (the landing mode while existing findings are fixed).
+	ReportOnly bool `yaml:"report_only,omitempty"`
 	// Denylist, on the `secrets` check, names the repo-local file of
 	// project-specific PII regexes (one per line, `#` comments ignored) scanned
 	// in addition to the always-on secret patterns. Empty → the default
@@ -125,6 +142,13 @@ type CheckConfig struct {
 	// pattern ending in "/**" excludes a whole subtree; others are matched with
 	// filepath.Match. Empty → every tracked *.sh file is linted.
 	Exclude []string `yaml:"exclude,omitempty"`
+}
+
+// PathExemption is one path a deadcode or nilaway check sets aside, with the
+// reason. Path is relative to the unit dir (e.g. "internal/fs").
+type PathExemption struct {
+	Path   string `yaml:"path"`
+	Reason string `yaml:"reason"`
 }
 
 // Custom is a repo-specific escape-hatch check: an arbitrary shell
@@ -151,6 +175,8 @@ var (
 		// `static` (mypy), `coverage` (pytest-cov), and `mutation` (mutmut)
 		// — all already present above — and SKIPs `race`/`goleak`.
 		"static": true, "race": true, "goleak": true,
+		// Go whole-program analyses, each pinned by its own version field.
+		"deadcode": true, "nilaway": true,
 	}
 	// coverageMetrics bounds the keys allowed in a coverage check's
 	// `thresholds:` map — the four istanbul/vitest/jest metrics.
@@ -228,6 +254,31 @@ func validateCheck(name string, cc CheckConfig) error {
 	}
 	if cc.Runner != "" && !coverageRunners[cc.Runner] {
 		return fmt.Errorf("check %q: unknown coverage runner %q (want vitest or jest)", name, cc.Runner)
+	}
+	return validateAnalysisCheck(name, cc)
+}
+
+// validateAnalysisCheck requires an enabled deadcode or nilaway check to pin its
+// tool version, and every exemption to name a path and a reason. nilaway
+// excludes whole packages, so a file exemption on it is an error.
+func validateAnalysisCheck(name string, cc CheckConfig) error {
+	pins := map[string]struct{ field, value string }{
+		"deadcode": {"deadcode_version", cc.DeadcodeVersion},
+		"nilaway":  {"nilaway_version", cc.NilawayVersion},
+	}
+	if pin, ok := pins[name]; ok && cc.Enabled && pin.value == "" {
+		return fmt.Errorf("check %q: %s is required (the tool runs pinned via go run)", name, pin.field)
+	}
+	for i, ex := range cc.Exemptions {
+		if strings.TrimSpace(ex.Path) == "" {
+			return fmt.Errorf("check %q: exemption %d needs a path", name, i)
+		}
+		if strings.TrimSpace(ex.Reason) == "" {
+			return fmt.Errorf("check %q: exemption %q needs a reason", name, ex.Path)
+		}
+		if name == "nilaway" && strings.HasSuffix(ex.Path, ".go") {
+			return fmt.Errorf("check %q: exemption %q names a file; nilaway exempts whole packages, so give the package path", name, ex.Path)
+		}
 	}
 	return nil
 }

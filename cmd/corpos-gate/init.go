@@ -131,14 +131,6 @@ type starterPlan struct {
 	coverageLine string // e.g. "inferred floor=80 from pyproject.toml [tool.coverage.report] fail_under"
 }
 
-// starterConfig auto-detects the repo's stack and returns its name plus a
-// minimal gate.yml body — the (stack, body) view of planStarter, kept for
-// callers that only need those two.
-func starterConfig(root string) (stack, body string) {
-	p := planStarter(root)
-	return p.stack, p.body
-}
-
 // planStarter auto-detects the repo's stack and builds its starter plan.
 // Detection order: a Go module (go.mod at the root or one dir down) → go;
 // package.json → ts; a Python project marker (pyproject.toml / setup.py /
@@ -471,7 +463,10 @@ func detectGoUnit(root string) (string, bool) {
 
 func fileExists(p string) bool {
 	st, err := os.Stat(p)
-	return err == nil && !st.IsDir()
+	if err != nil {
+		return false
+	}
+	return !st.IsDir()
 }
 
 // ── hooks ───────────────────────────────────────────────────────────────

@@ -16,7 +16,7 @@ import (
 // GoChecks emits enabled checks in this order so a run is reproducible
 // and the plan is legible.
 var goCheckOrder = []string{
-	"format", "vet", "lint", "build", "test", "coverage", "vuln", "mutation",
+	"format", "vet", "lint", "deadcode", "nilaway", "build", "test", "coverage", "vuln", "mutation",
 }
 
 // GoChecks builds one Check per ENABLED go-stack check in cfg, in the
@@ -61,6 +61,14 @@ func buildGoCheck(name, label string, tier Tier, cc CheckConfig, unit Unit) Chec
 	case "lint":
 		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
 			return runLint(ctx, env, label, tier, unit, cc)
+		}}
+	case "deadcode":
+		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
+			return runDeadcode(ctx, env, label, tier, unit, cc)
+		}}
+	case "nilaway":
+		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
+			return runNilaway(ctx, env, label, tier, unit, cc)
 		}}
 	case "build":
 		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {

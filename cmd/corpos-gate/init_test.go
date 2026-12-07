@@ -530,3 +530,11 @@ func TestAllStartersLoad(t *testing.T) {
 		_ = name
 	}
 }
+
+// starterConfig auto-detects the repo's stack and returns its name plus a
+// minimal gate.yml body — the (stack, body) view of planStarter, kept for
+// callers that only need those two.
+func starterConfig(root string) (stack, body string) {
+	p := planStarter(root)
+	return p.stack, p.body
+}
