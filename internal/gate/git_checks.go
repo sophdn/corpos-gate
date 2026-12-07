@@ -25,19 +25,25 @@ import (
 // one implementation instead of a copy to keep in step.
 func GitChecks(cfg *Config) []Check {
 	var checks []Check
-	if cc, ok := cfg.Checks["secrets"]; ok && cc.Enabled {
-		checks = append(checks, newSecretsCheck(cc))
-	}
-	if cc, ok := cfg.Checks["repo-identity"]; ok && cc.Enabled {
-		checks = append(checks, newRepoIdentityCheck(cc))
-	}
-	if cc, ok := cfg.Checks["shell"]; ok && cc.Enabled {
-		checks = append(checks, newShellCheck(cc))
-	}
-	if cc, ok := cfg.Checks["gate-tamper"]; ok && cc.Enabled {
-		checks = append(checks, newGateTamperCheck(cc))
+	for _, name := range gitCheckOrder {
+		if cc, ok := cfg.Checks[name]; ok && cc.Enabled {
+			checks = append(checks, gitCheckBuilders[name](cc))
+		}
 	}
 	return checks
+}
+
+// gitCheckOrder is the stable order GitChecks emits the stack-agnostic checks
+// in. It is also part of the config vocabulary (knownChecks derives from it),
+// so every name here must have a builder in gitCheckBuilders.
+var gitCheckOrder = []string{"secrets", "repo-identity", "shell", "gate-tamper"}
+
+// gitCheckBuilders maps each gitCheckOrder name to its constructor.
+var gitCheckBuilders = map[string]func(CheckConfig) Check{
+	"secrets":       newSecretsCheck,
+	"repo-identity": newRepoIdentityCheck,
+	"shell":         newShellCheck,
+	"gate-tamper":   newGateTamperCheck,
 }
 
 // ── gate-tamper ─────────────────────────────────────────────────────────

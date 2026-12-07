@@ -114,7 +114,7 @@ func TestPackagesBelowFloor_ExemptionSupportsPrefixAndPrefersSpecific(t *testing
 // A reasonless exemption is a config error, not a quiet pass — otherwise the
 // exemption list becomes the new place coverage silently erodes.
 func TestPackagesBelowFloor_RejectsExemptionWithNoReason(t *testing.T) {
-	err := validateCheck("coverage", CheckConfig{Tier: "pre-push", PackageFloorExemptions: []PackageExemption{{Package: "m/internal/a", Floor: 10}}})
+	err := validateCheck("go", "coverage", CheckConfig{Tier: "pre-push", PackageFloorExemptions: []PackageExemption{{Package: "m/internal/a", Floor: 10}}})
 	if err == nil {
 		t.Fatal("expected an error for a reasonless exemption")
 	}

@@ -148,7 +148,7 @@ func TestValidateCoverageRunKeys(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := validateCheck("coverage", c.cc)
+			err := validateCheck("go", "coverage", c.cc)
 			switch {
 			case c.wantErr == "" && err != nil:
 				t.Fatalf("want valid, got %v", err)

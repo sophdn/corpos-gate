@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -256,26 +257,15 @@ func (c *Config) EnvInputs() []string {
 // knownStacks and knownChecks bound the config's vocabulary. `go`, `ts`,
 // and `py` have adapters (GoChecks / TSChecks / PyChecks); `shell` parses
 // but is custom-only (no adapter checks).
+//
+// knownChecks is DERIVED from the adapters' check-order slices plus the
+// stack-agnostic gitCheckOrder, so a check an adapter builds is always
+// declarable: the list cannot drift from what actually runs. A name valid on
+// one stack parses on every stack; an adapter that does not implement a name
+// it lists (ts/py `race`, `goleak`) SKIPs it with a reason.
 var (
 	knownStacks = map[string]bool{"go": true, "ts": true, "shell": true, "py": true}
-	knownChecks = map[string]bool{
-		"format": true, "vet": true, "lint": true, "build": true,
-		"test": true, "coverage": true, "vuln": true, "mutation": true,
-		// Stack-agnostic git-level checks (GitChecks), declarable by any repo.
-		"secrets": true, "repo-identity": true, "shell": true, "gate-tamper": true,
-		// TS-stack check names: `static` (typecheck). `race`/`goleak` are
-		// go-only concerns that SKIP-with-reason if named on a ts unit, so
-		// they parse here too. The py adapter reuses `format`, `lint`,
-		// `static` (mypy), `coverage` (pytest-cov), and `mutation` (mutmut)
-		// — all already present above — and SKIPs `race`/`goleak`.
-		"static": true, "race": true, "goleak": true,
-		// Go whole-program analyses, each pinned by its own version field.
-		"deadcode": true, "nilaway": true,
-		// Go test-source guards for permission tests run as root: chmod-root-skip
-		// requires a root skip; root-proof-tests, the stricter successor, forbids
-		// both the chmod and the skip. A repo enables one or the other.
-		"chmod-root-skip": true, "root-proof-tests": true,
-	}
+	knownChecks = unionNames(goCheckOrder, tsCheckOrder, pyCheckOrder, gitCheckOrder)
 	// coverageMetrics bounds the keys allowed in a coverage check's
 	// `thresholds:` map — the four istanbul/vitest/jest metrics.
 	coverageMetrics = map[string]bool{
@@ -284,6 +274,17 @@ var (
 	// coverageRunners bounds the TS coverage `runner:` values.
 	coverageRunners = map[string]bool{"vitest": true, "jest": true}
 )
+
+// unionNames returns the set of every name in the given lists.
+func unionNames(lists ...[]string) map[string]bool {
+	out := map[string]bool{}
+	for _, l := range lists {
+		for _, n := range l {
+			out[n] = true
+		}
+	}
+	return out
+}
 
 // Load reads and validates gate.yml at path. Parsing is strict: unknown
 // keys are an error (KnownFields). Validation enforces a known stack, at
@@ -321,8 +322,14 @@ func (c *Config) validate() error {
 			return fmt.Errorf("unit %d: dir is required", i)
 		}
 	}
-	for name, cc := range c.Checks {
-		if err := validateCheck(name, cc); err != nil {
+	// Sorted, so a config with several errors always reports the same one.
+	names := make([]string, 0, len(c.Checks))
+	for name := range c.Checks {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if err := validateCheck(c.Stack, name, c.Checks[name]); err != nil {
 			return err
 		}
 	}
@@ -339,14 +346,17 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// validateCheck checks one built-in check's name, tier, coverage thresholds
-// and coverage runner.
-func validateCheck(name string, cc CheckConfig) error {
+// validateCheck validates one checks: entry: a known name, a valid tier, only
+// the per-check keys that check reads on this stack, and the per-field rules.
+func validateCheck(stack, name string, cc CheckConfig) error {
 	if !knownChecks[name] {
 		return fmt.Errorf("unknown check %q", name)
 	}
 	if _, err := ParseTier(cc.Tier); err != nil {
 		return fmt.Errorf("check %q: %w", name, err)
+	}
+	if err := validateCheckFields(stack, name, cc); err != nil {
+		return err
 	}
 	for metric := range cc.Thresholds {
 		if !coverageMetrics[metric] {
@@ -360,6 +370,86 @@ func validateCheck(name string, cc CheckConfig) error {
 		return err
 	}
 	return validateAnalysisCheck(name, cc)
+}
+
+// checkConfigField is one per-check CheckConfig key (every key but enabled and
+// tier) with a test for whether a gate.yml set it.
+type checkConfigField struct {
+	key string
+	set func(CheckConfig) bool
+}
+
+// checkConfigFields lists every per-check key. A test pins it to the
+// CheckConfig yaml tags so a new field cannot skip the read-table check.
+var checkConfigFields = []checkConfigField{
+	{"floor", func(cc CheckConfig) bool { return cc.Floor != 0 }},
+	{"scope", func(cc CheckConfig) bool { return cc.Scope != "" }},
+	{"package_floor", func(cc CheckConfig) bool { return cc.PackageFloor != 0 }},
+	{"package_floor_exemptions", func(cc CheckConfig) bool { return len(cc.PackageFloorExemptions) > 0 }},
+	{"race", func(cc CheckConfig) bool { return cc.Race }},
+	{"changed_scope", func(cc CheckConfig) bool { return cc.ChangedScope }},
+	{"always_include", func(cc CheckConfig) bool { return len(cc.AlwaysInclude) > 0 }},
+	{"test_timeout", func(cc CheckConfig) bool { return cc.TestTimeout != "" }},
+	{"test_env", func(cc CheckConfig) bool { return len(cc.TestEnv) > 0 }},
+	{"thresholds", func(cc CheckConfig) bool { return len(cc.Thresholds) > 0 }},
+	{"runner", func(cc CheckConfig) bool { return cc.Runner != "" }},
+	{"govulncheck_version", func(cc CheckConfig) bool { return cc.GovulncheckVersion != "" }},
+	{"golangci_version", func(cc CheckConfig) bool { return cc.GolangciVersion != "" }},
+	{"deadcode_version", func(cc CheckConfig) bool { return cc.DeadcodeVersion != "" }},
+	{"nilaway_version", func(cc CheckConfig) bool { return cc.NilawayVersion != "" }},
+	{"exemptions", func(cc CheckConfig) bool { return len(cc.Exemptions) > 0 }},
+	{"report_only", func(cc CheckConfig) bool { return cc.ReportOnly }},
+	{"denylist", func(cc CheckConfig) bool { return cc.Denylist != "" }},
+	{"exclude", func(cc CheckConfig) bool { return len(cc.Exclude) > 0 }},
+}
+
+// checkReads names, per stack and check, the per-check keys that check's
+// implementation reads (runLint, runCoverage, runTSCoverage, ...). A check
+// absent from its stack's table reads only enabled and tier. Keep it in step
+// with the adapters: a key set on a check that does not read it is rejected
+// at Load, because it would otherwise load and silently do nothing.
+var checkReads = map[string]map[string][]string{
+	"go": {
+		"lint":     {"golangci_version"},
+		"deadcode": {"deadcode_version", "exemptions"},
+		"nilaway":  {"nilaway_version", "exemptions", "report_only"},
+		"test":     {"race"},
+		"coverage": {"floor", "scope", "package_floor", "package_floor_exemptions", "race", "changed_scope", "always_include", "test_timeout", "test_env"},
+		"vuln":     {"govulncheck_version"},
+		"mutation": {"scope"},
+	},
+	"ts": {
+		"coverage": {"runner", "thresholds"},
+	},
+	"py": {
+		"coverage": {"floor", "scope"},
+	},
+}
+
+// gitCheckReads is checkReads for the stack-agnostic GitChecks, which run on
+// every stack.
+var gitCheckReads = map[string][]string{
+	"secrets": {"denylist"},
+	"shell":   {"exclude"},
+}
+
+// validateCheckFields rejects any per-check key the named check does not read
+// on this stack.
+func validateCheckFields(stack, name string, cc CheckConfig) error {
+	reads := checkReads[stack][name]
+	if r, ok := gitCheckReads[name]; ok {
+		reads = r
+	}
+	for _, f := range checkConfigFields {
+		if f.set(cc) && !slices.Contains(reads, f.key) {
+			what := "only enabled and tier"
+			if len(reads) > 0 {
+				what = "enabled, tier, " + strings.Join(reads, ", ")
+			}
+			return fmt.Errorf("check %q: %s is not read by the %s check on the %s stack (it reads %s)", name, f.key, name, stack, what)
+		}
+	}
+	return nil
 }
 
 // validateCoverageRun checks the Go coverage run's keys: test_timeout parses
