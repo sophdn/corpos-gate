@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -80,7 +81,7 @@ func TestInitGoMainCheckout(t *testing.T) {
 	hooksDir := filepath.Join(root, ".git", "hooks")
 	pc := readFile(t, filepath.Join(hooksDir, "pre-commit"))
 	pp := readFile(t, filepath.Join(hooksDir, "pre-push"))
-	if !strings.Contains(pc, "run --tier=pre-commit") || !strings.Contains(pp, "run --tier=pre-push") {
+	if !strings.Contains(pc, "run --tier=pre-commit") || !strings.Contains(pp, "corpos-gate pre-push") {
 		t.Fatalf("hooks call wrong tier:\npre-commit=%s\npre-push=%s", pc, pp)
 	}
 	if !strings.Contains(pc, managedMarker) {
@@ -537,4 +538,47 @@ func TestAllStartersLoad(t *testing.T) {
 func starterConfig(root string) (stack, body string) {
 	p := planStarter(root)
 	return p.stack, p.body
+}
+
+// TestPrePushHookDelegatesToSubcommand: the generated pre-push hook holds no
+// ref-parsing shell of its own. It execs `corpos-gate pre-push`, forwarding
+// git's <remote-name> <remote-url> args and the per-ref stdin untouched, so
+// the delete-only skip lives in one Go-tested place (prepush_test.go). The
+// pre-commit hook runs its tier and reads no ref stdin.
+func TestPrePushHookDelegatesToSubcommand(t *testing.T) {
+	if strings.Contains(hookScript("pre-commit"), "pre-push") {
+		t.Fatal("pre-commit hook must run the pre-commit tier and read no ref stdin")
+	}
+
+	dir := t.TempDir()
+	hookPath := filepath.Join(dir, "pre-push")
+	if err := os.WriteFile(hookPath, []byte(hookScript("pre-push")), 0o755); err != nil {
+		t.Fatalf("write hook: %v", err)
+	}
+
+	// Stub corpos-gate on PATH; it records its argv and stdin.
+	binDir := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin: %v", err)
+	}
+	argsFile := filepath.Join(dir, "args")
+	stdinFile := filepath.Join(dir, "stdin")
+	stub := "#!/bin/sh\necho \"$@\" > " + argsFile + "\ncat > " + stdinFile + "\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(binDir, "corpos-gate"), []byte(stub), 0o755); err != nil {
+		t.Fatalf("write stub: %v", err)
+	}
+
+	const refs = "refs/heads/main 1111111111111111111111111111111111111111 refs/heads/main 0000000000000000000000000000000000000000\n"
+	cmd := exec.Command(hookPath, "origin", "https://example.invalid/repo.git")
+	cmd.Env = append(os.Environ(), "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Stdin = strings.NewReader(refs)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("hook failed: %v\n%s", err, out)
+	}
+	if got := strings.TrimSpace(readFile(t, argsFile)); got != "pre-push origin https://example.invalid/repo.git" {
+		t.Errorf("hook argv = %q, want the pre-push subcommand with git's two args", got)
+	}
+	if got := readFile(t, stdinFile); got != refs {
+		t.Errorf("hook stdin = %q, want git's ref lines passed through", got)
+	}
 }

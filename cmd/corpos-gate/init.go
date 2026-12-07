@@ -547,6 +547,14 @@ func hookDir(root string, git gitFn) (dir string, worktree bool, err error) {
 // on git's native --no-verify for emergency bypass — it does nothing that
 // would defeat it.
 func hookScript(tier string) string {
+	// The pre-push hook execs the `pre-push` subcommand, which owns git's
+	// per-ref stdin (the delete-only skip) in one Go-tested place instead of a
+	// shell copy per repo. "$@" forwards git's <remote-name> <remote-url>;
+	// stdin passes through exec untouched.
+	run := "exec corpos-gate run --tier=" + tier
+	if tier == "pre-push" {
+		run = `exec corpos-gate pre-push "$@"`
+	}
 	return fmt.Sprintf(`#!/usr/bin/env bash
 %s
 # Runs the corpos-gate %s tier. Emergency bypass is git-native:
@@ -559,6 +567,6 @@ if ! command -v corpos-gate >/dev/null 2>&1; then
     echo "then retry, or bypass this hook with --no-verify." >&2
     exit 1
 fi
-exec corpos-gate run --tier=%s
-`, managedMarker, tier, tier)
+%s
+`, managedMarker, tier, run)
 }

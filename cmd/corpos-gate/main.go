@@ -6,6 +6,7 @@
 //
 //	corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>] [--list] [--no-cache]
 //	corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
+//	corpos-gate pre-push [--config <path>] [--skip <a,b>] [--refuse-remote <a,b>] [<remote> <url>]
 //	corpos-gate init [dir]
 //	corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
 //	corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
@@ -93,6 +94,12 @@ func versionLine() string {
 // runCLI is the testable entry point: it takes the arg slice (without
 // argv[0]) and the output writers, and returns the process exit code.
 func runCLI(args []string, stdout, stderr io.Writer) int {
+	return runCLIIn(args, os.Stdin, stdout, stderr)
+}
+
+// runCLIIn is runCLI with an injectable stdin, which only `pre-push` reads
+// (git's per-ref lines).
+func runCLIIn(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) < 1 {
 		usage(stderr)
 		return 2
@@ -101,6 +108,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "run":
 		return cmdRun(rest, stdout, stderr)
+	case "pre-push":
+		return cmdPrePush(rest, stdin, stdout, stderr)
 	case "plan":
 		return cmdPlan(rest, stdout, stderr)
 	case "init":
@@ -132,6 +141,7 @@ func usage(w io.Writer) {
 Usage:
   corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>] [--list] [--no-cache]
   corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b> | --only <a,b>]
+  corpos-gate pre-push [--config <path>] [--skip <a,b>] [--refuse-remote <a,b>] [<remote> <url>]
   corpos-gate init [dir]
   corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
   corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
@@ -147,6 +157,9 @@ Usage:
              on its last line; a failure's full output is kept under
              <git-dir>/corpos-gate/failures/
   plan       print the resolved ordered check plan without executing
+  pre-push   the body of a git pre-push hook (exec corpos-gate pre-push "$@"):
+             skips a push whose every ref is a deletion, refuses a push to a
+             remote URL matching --refuse-remote, else runs the pre-push tier
   init       install gate-only hooks + a starter gate.yml into a repo (idempotent)
   secrets    scan the staged diff (or, with --history, every commit) for secrets
              and denylisted terms; needs no gate.yml. The denylist may live

@@ -1,4 +1,4 @@
-| The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, `scan`, `coverage`, and `version`# corpos-gate
+# corpos-gate
 
 A stack-agnostic gate orchestrator, and the diff-coverage report. You describe a repo's quality gate once, as
 data in a `gate.yml`, and one tool runs it: formatting, vetting, linting,
@@ -23,7 +23,9 @@ ordered plan and runs it.
 
 **One declarative `gate.yml`.** It names the stack, the build units, and the
 enabled checks with their stage. Parsing is strict: an unknown key is an error,
-not a silent no-op. A short config for a Go repo:
+not a silent no-op. So is a known key on a check that does not read it:
+`lint: { race: true }` fails to load, and the error names the key, the check,
+the stack, and the keys that check does read. A short config for a Go repo:
 
 ```yaml
 stack: go
@@ -70,11 +72,12 @@ what it detected and where each threshold came from.
 
 **A sans-IO core.** The orchestrator injects the command runner, so every
 check's command construction is unit-tested with a fake runner that records the
-calls and spawns no process. The external dependencies are a YAML parser
-and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
-and per-package (currently 98.1% overall; `internal/gate` 98.8%,
-`cmd/corpos-gate` 96.7%, `internal/scan` 97.8%, `internal/gitenv` and
-`internal/langpolicy` 100%). Reproduce with:
+calls and spawns no process. The external dependencies are a YAML parser,
+a TOML parser, and `golang.org/x/sys` for the host lock. The suite holds itself
+to a 95% coverage floor, aggregate and per-package (currently 98.2% overall;
+`internal/gate` 98.8%, `cmd/corpos-gate` 96.9%, `internal/scan` 97.8%,
+`internal/gitenv`, `internal/hostlock` and `internal/langpolicy` 100%).
+Reproduce with:
 
 ```sh
 go test ./... -coverprofile=cover.out && go tool cover -func=cover.out | tail -1
@@ -152,6 +155,44 @@ corpos-gate run  --tier=pre-commit
 
 Emergency bypass is git-native (`git commit --no-verify`); the hooks do nothing
 to defeat it.
+
+### The pre-push hook: `corpos-gate pre-push`
+
+The pre-commit hook `init` writes runs `corpos-gate run --tier=pre-commit`. The
+pre-push hook is one line, `exec corpos-gate pre-push "$@"`, and the subcommand
+owns what git hands a pre-push hook: the remote name and URL as arguments, and
+one `<local ref> <local sha> <remote ref> <remote sha>` line per pushed ref on
+stdin.
+
+```sh
+corpos-gate pre-push [--config <path>] [--skip <a,b>] [--refuse-remote <a,b>] [<remote> <url>]
+```
+
+- A push whose every ref is a deletion (an all-zeros local sha) skips the gate
+  and exits 0: it adds no commits, and gating it would block deleting a merged
+  branch while the tree has an unrelated failure. A push that adds or moves any
+  ref still runs the gate.
+- `--refuse-remote` takes comma-separated substrings. A push to a remote URL
+  that contains one is refused before the gate runs, for a remote that only a
+  CI job may publish to. Deleting a branch there is still allowed.
+- Otherwise it runs the `pre-push` tier, exactly as `run --tier=pre-push` does,
+  forwarding `--config` and `--skip`. Run by hand with no stdin, it gates.
+
+### Heavy runs share one host lock
+
+A `pre-push` or `ci` run takes an exclusive file lock before its checks start,
+so two heavy runs on one machine (two repos, or two worktrees) take turns
+instead of running two full test suites at once. Under that doubled load,
+tests with timeouts can fail on a tree that passes alone. A `pre-commit` run
+takes no lock, and a cached pass never waits. A run that waits more than two
+seconds says so on stderr, naming the lock file.
+
+The lock is `<user cache dir>/corpos-gate/run.lock` (the system temp dir when
+that cannot be created), or `$CORPOS_GATE_LOCK_DIR/run.lock`. The operating
+system releases it when the holder exits, so a crashed run never blocks the
+next. A run started from inside the holder, such as a custom check that runs
+`corpos-gate run --tier=pre-push`, sees `CORPOS_GATE_LOCK_HELD` naming the held
+lock and runs at once instead of waiting on its own parent.
 
 ## What a run leaves behind
 
@@ -488,7 +529,8 @@ PATH="/tmp:$PATH" ./examples/demo.sh
 | `internal/langpolicy` | The language-policy checker: parses `.language-policy.toml` and decides, per committed file, whether its language is allowed there. Pure, no IO. |
 | `internal/gitenv` | One definition of the git-environment scrubbing every git-invoking call needs, so a command runs against the directory it names. |
 | `internal/scan` | The `scan` report: runs jscpd, the repos' own lint and analysis checks, and gocognit through an injected runner, then ranks findings and hotspots and renders the JSON and Markdown report. |
-| `cmd/corpos-gate` | The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, `scan`, and `version`, plus the verdict cache, the `last-run.json` summary and the failure logs a `run` keeps. |
+| `internal/hostlock` | The exclusive host-wide file lock (flock on unix, LockFileEx on Windows) that serializes heavy gate runs, with a delayed waiting notice and a hook that lets a nested run skip its parent's lock. |
+| `cmd/corpos-gate` | The CLI: `run`, `plan`, `pre-push`, `init`, `secrets`, `langpolicy`, `scan`, `coverage`, and `version`, plus the verdict cache, the `last-run.json` summary, the failure logs a `run` keeps, and the gate lock. |
 
 ## Provenance
 
