@@ -46,6 +46,17 @@ func adapterChecks(cfg *Config) []Check {
 	}
 }
 
+// allChecks is every check cfg defines, in plan order. Git-level checks come
+// first (secrets, repo-identity): they are the cheapest and most
+// safety-critical, stack-agnostic, and run before the adapter suite so a
+// secret is caught before the slow stages. Then the adapter checks, the
+// declarative rules, and the repo-specific custom checks.
+func allChecks(cfg *Config) []Check {
+	all := append(GitChecks(cfg), adapterChecks(cfg)...)
+	all = append(all, RulesChecks(cfg)...)
+	return append(all, CustomChecks(cfg)...)
+}
+
 // selectChecks assembles the adapter checks followed by the custom
 // checks, then filters to those whose tier is included by runTier and
 // whose name is NOT in skip. The adapters already omit disabled checks,
@@ -54,15 +65,8 @@ func adapterChecks(cfg *Config) []Check {
 // checks in config order.
 func selectChecks(cfg *Config, runTier Tier, skip []string) []Check {
 	skipped := skipSet(skip)
-	// Git-level checks first (secrets, repo-identity): they are the cheapest and
-	// most safety-critical, stack-agnostic, and run before the adapter suite so a
-	// secret is caught before the slow stages. Then the adapter checks, then the
-	// repo-specific custom checks.
-	all := append(GitChecks(cfg), adapterChecks(cfg)...)
-	all = append(all, RulesChecks(cfg)...)
-	all = append(all, CustomChecks(cfg)...)
 	var selected []Check
-	for _, c := range all {
+	for _, c := range allChecks(cfg) {
 		if skipped[c.Name()] {
 			continue
 		}
@@ -71,6 +75,21 @@ func selectChecks(cfg *Config, runTier Tier, skip []string) []Check {
 		}
 	}
 	return selected
+}
+
+// ChecksNamed returns the checks cfg defines under the given names, in plan
+// order and whatever their tier. Names cfg does not define are skipped. The
+// scan uses it to reuse a repo's own lint and analysis checks as finding
+// sources.
+func ChecksNamed(cfg *Config, names []string) []Check {
+	want := skipSet(names)
+	var out []Check
+	for _, c := range allChecks(cfg) {
+		if want[c.Name()] {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // Plan returns the ordered check plan for runTier WITHOUT executing

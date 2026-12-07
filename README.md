@@ -72,7 +72,8 @@ check's command construction is unit-tested with a fake runner that records the
 calls and spawns no process. The external dependencies are a YAML parser
 and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
 and per-package (currently 97.9% overall; `internal/gate` 98.2%,
-`cmd/corpos-gate` 96.1%, `internal/gitenv` and `internal/langpolicy` 100%). Reproduce with:
+`cmd/corpos-gate` 96.6%, `internal/scan` 97.8%, `internal/gitenv` and
+`internal/langpolicy` 100%). Reproduce with:
 
 ```sh
 go test ./... -coverprofile=cover.out && go tool cover -func=cover.out | tail -1
@@ -219,6 +220,67 @@ The language of a file comes from its extension. Config, markup and data files
 are never code, and neither are JS/TS tooling configs such as
 `eslint.config.js`.
 
+## On-demand report: `corpos-gate scan`
+
+```sh
+corpos-gate scan [--repos <a,b>] [--out <dir>] [--top N] [--config <path>]
+```
+
+`scan` is not a gate tier, and nothing runs it on commit or push. It writes a
+ranked report for a reviewer, so review time goes to the findings most worth
+fixing. It exits 0 when the report is written, whatever the report contains,
+and 1 when the scan could not run.
+
+```sh
+corpos-gate scan                       # the repos in scan.repos, report in ./scan-report/
+corpos-gate scan --repos .,../other    # these repos instead
+corpos-gate scan --out /tmp/r --top 100
+```
+
+For every listed repository it reports three things:
+
+- **Duplication.** jscpd runs once over the tracked source files of all the
+  repositories together, so it also finds code copied between them. Only files
+  `git ls-files` lists are read; `testdata/`, `vendor/`, `node_modules/`,
+  `dist/`, and the `scan.ignore` patterns are left out. Each duplicated block is
+  a `warning`.
+- **Findings.** The repository's own gate checks, reused: `lint`, `deadcode`,
+  and `nilaway` for `stack: go`, `shell` for `stack: shell`, and one ESLint run
+  for `stack: ts` that gives both the errors and the complexity scores. Each is
+  an `error`, because the repository's gate would reject it.
+- **Hotspots.** For each file, commits in the last `churn_months` times the
+  file's highest function complexity (gocognit for Go, sonarjs cognitive
+  complexity for TypeScript, 1 for any other file). A file that is both complex
+  and often changed is where a fix pays off most.
+
+Findings sort by severity, then by their file's hotspot score (a duplicated
+block takes the hotter of its two files). The report keeps the top N findings
+and the top N hotspots. When a source cannot run for a repository (no
+`gate.yml`, a tool that failed), the report says so in a note on that
+repository, so a quiet repository is not mistaken for a clean one.
+
+The report is `scan-report.json` and `scan-report.md`, the same content for a
+program and for a reader, written to `--out` or to `scan-report/` in the repo.
+
+Configuration is an optional `scan:` block in `gate.yml`. Each repository is
+named after its directory; a linked git worktree takes the name of its main
+checkout, so `ignore` patterns still match when the scan runs from a worktree.
+
+```yaml
+scan:
+  repos: [".", "../other"]   # relative to this gate.yml; default: this repo
+  jscpd_version: 5.3.2       # required; the host jscpd must report exactly this
+  gocognit_version: v1.2.1   # run via `go run`; without it Go complexity is skipped (noted)
+  ignore:                    # "<repo dir name>/<glob>"; ** crosses directories
+    - "other/internal/vendored/**"
+  churn_months: 12           # default 12
+  top: 50                    # default 50; --top overrides
+```
+
+jscpd is installed on the host rather than as a project dependency:
+`npm install -g --ignore-scripts jscpd@5.3.2`. The scan checks
+`jscpd --version` against the pin and stops on a mismatch.
+
 ## Demo
 
 `examples/demo.sh` needs nothing but Go and the built binary. It creates
@@ -243,7 +305,8 @@ PATH="/tmp:$PATH" ./examples/demo.sh
 | `internal/gate` | The orchestrator: config parsing, the tier model, the check plan, the Go/TypeScript/Python adapters, the stack-agnostic git checks, and the declarative rule checks. |
 | `internal/langpolicy` | The language-policy checker: parses `.language-policy.toml` and decides, per committed file, whether its language is allowed there. Pure, no IO. |
 | `internal/gitenv` | One definition of the git-environment scrubbing every git-invoking call needs, so a command runs against the directory it names. |
-| `cmd/corpos-gate` | The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, and `version`. |
+| `internal/scan` | The `scan` report: runs jscpd, the repos' own lint and analysis checks, and gocognit through an injected runner, then ranks findings and hotspots and renders the JSON and Markdown report. |
+| `cmd/corpos-gate` | The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, `scan`, and `version`. |
 
 ## Provenance
 

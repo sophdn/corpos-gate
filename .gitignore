@@ -5,3 +5,6 @@
 # Go test artifacts
 *.test
 *.out
+
+# corpos-gate scan output
+scan-report/

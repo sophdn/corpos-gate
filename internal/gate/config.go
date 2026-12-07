@@ -18,6 +18,30 @@ type Config struct {
 	Checks map[string]CheckConfig `yaml:"checks"`
 	Custom []Custom               `yaml:"custom"`
 	Rules  []Rule                 `yaml:"rules,omitempty"`
+	// Scan configures the on-demand `corpos-gate scan` report. It is not a
+	// gate tier: nothing in it runs on commit or push.
+	Scan *ScanConfig `yaml:"scan,omitempty"`
+}
+
+// ScanConfig configures `corpos-gate scan`, the on-demand optimization
+// report. The repo list lives here rather than in the binary so the public
+// corpos-gate carries no private paths.
+type ScanConfig struct {
+	// Repos are the repositories to scan, relative to this repo's root. Empty
+	// means this repo alone.
+	Repos []string `yaml:"repos,omitempty"`
+	// JscpdVersion pins the host-installed jscpd; the scan refuses to run a
+	// different version.
+	JscpdVersion string `yaml:"jscpd_version,omitempty"`
+	// GocognitVersion pins github.com/uudashr/gocognit, run via `go run`.
+	GocognitVersion string `yaml:"gocognit_version,omitempty"`
+	// Ignore lists repo-relative globs left out of duplication and hotspot
+	// ranking, e.g. a deliberate mirror of another repo's code.
+	Ignore []string `yaml:"ignore,omitempty"`
+	// ChurnMonths is the commit-count window for the hotspot score (default 12).
+	ChurnMonths int `yaml:"churn_months,omitempty"`
+	// Top is how many findings and hotspots the report keeps (default 50).
+	Top int `yaml:"top,omitempty"`
 }
 
 // Rule is a declarative text-pattern invariant: a named regex matched against a
@@ -209,6 +233,9 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
+	if err := c.Scan.validate(); err != nil {
+		return err
+	}
 	if !knownStacks[c.Stack] {
 		return fmt.Errorf("unknown stack %q (want go, ts, py, or shell)", c.Stack)
 	}
@@ -320,6 +347,26 @@ func validateRule(i int, r Rule) error {
 	}
 	if _, err := ParseTier(r.Tier); err != nil {
 		return fmt.Errorf("rule %q: %w", r.Name, err)
+	}
+	return nil
+}
+
+// validate rejects scan settings that cannot mean anything. A nil block is
+// valid: scan is optional.
+func (s *ScanConfig) validate() error {
+	if s == nil {
+		return nil
+	}
+	if s.Top < 0 {
+		return fmt.Errorf("scan: top must not be negative (got %d)", s.Top)
+	}
+	if s.ChurnMonths < 0 {
+		return fmt.Errorf("scan: churn_months must not be negative (got %d)", s.ChurnMonths)
+	}
+	for i, r := range s.Repos {
+		if r == "" {
+			return fmt.Errorf("scan: repos[%d] is empty", i)
+		}
 	}
 	return nil
 }
