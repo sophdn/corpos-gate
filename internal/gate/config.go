@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	yaml "go.yaml.in/yaml/v3"
 )
@@ -118,6 +119,38 @@ type CheckConfig struct {
 	// so enabling it on the coverage check adds race detection without a
 	// second suite run.
 	Race bool `yaml:"race,omitempty"`
+	// ChangedScope, on the Go coverage check, narrows a PRE-COMMIT run to the
+	// changed Go packages plus their dependents (see affectedGoPackages) instead
+	// of the full configured scope. At pre-push/ci the check runs the full scope
+	// unchanged, so the whole-repo floor still gates every landing. It keeps the
+	// per-commit gate proportional to the edit: a one-package change no longer
+	// pays the full suite. On a changed-scoped run the AGGREGATE floor is
+	// deferred to the full pre-push run (a subset aggregate false-fails when an
+	// exemption-held package is the only one in scope); the exemption-aware
+	// per-package floor still applies to the affected set. Off (absent) → the
+	// prior full-scope behavior at every tier.
+	ChangedScope bool `yaml:"changed_scope,omitempty"`
+	// AlwaysInclude, on a changed_scope coverage check, names packages every
+	// scoped PRE-COMMIT run also covers, whatever changed: repo-wide guard
+	// tests (source scanners) that live in one package but check every Go
+	// file, and would otherwise run only once the full pre-push run reaches
+	// them. A run with no Go change still skips.
+	AlwaysInclude []string `yaml:"always_include,omitempty"`
+	// TestTimeout, on the Go coverage check, is passed to the coverage run as
+	// `go test -timeout=<v>` (a Go duration such as "30m"). go test's default is
+	// 10m per package binary, and a large package under concurrent machine load
+	// can pass that with no test failing. Absent → go test's default.
+	TestTimeout string `yaml:"test_timeout,omitempty"`
+	// TestEnv, on the Go coverage check, sets environment variables for the
+	// coverage run, each only when the gate's own environment leaves it unset
+	// (a wrapper that exports it wins). "{root}" in a value expands to the repo
+	// root. It exists so a direct `corpos-gate run` matches a wrapper that
+	// exports a variable the tests read: go test's cache does not recheck
+	// files outside the module root, so a test that finds a library there by
+	// walking up replays a result cached while it was missing, and only an
+	// env var the test reads joins the cache key. The names join the verdict
+	// cache key too (EnvInputs).
+	TestEnv map[string]string `yaml:"test_env,omitempty"`
 	// Thresholds carries the per-metric coverage floors for the TS-stack
 	// coverage check — keys are the four vitest/jest metrics (statements,
 	// branches, functions, lines), values are minimum percentages. A
@@ -194,16 +227,26 @@ type Custom struct {
 var envNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // EnvInputs returns the sorted, de-duplicated union of the env vars every
-// custom check declares as an input. It is never nil.
+// custom check declares as an input and every check's test_env names (an
+// exported value overrides test_env's, so it decides the verdict too). It is
+// never nil.
 func (c *Config) EnvInputs() []string {
 	seen := map[string]bool{}
 	out := []string{}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
 	for _, cu := range c.Custom {
 		for _, name := range cu.Env {
-			if !seen[name] {
-				seen[name] = true
-				out = append(out, name)
-			}
+			add(name)
+		}
+	}
+	for _, cc := range c.Checks {
+		for name := range cc.TestEnv {
+			add(name)
 		}
 	}
 	sort.Strings(out)
@@ -309,7 +352,33 @@ func validateCheck(name string, cc CheckConfig) error {
 	if cc.Runner != "" && !coverageRunners[cc.Runner] {
 		return fmt.Errorf("check %q: unknown coverage runner %q (want vitest or jest)", name, cc.Runner)
 	}
+	if err := validateCoverageRun(name, cc); err != nil {
+		return err
+	}
 	return validateAnalysisCheck(name, cc)
+}
+
+// validateCoverageRun checks the Go coverage run's keys: test_timeout parses
+// as a positive Go duration, every test_env key is a variable name, and every
+// package-floor exemption states a reason (an unexplained lower floor is the
+// silent erosion the per-package floor exists to surface).
+func validateCoverageRun(name string, cc CheckConfig) error {
+	if cc.TestTimeout != "" {
+		if d, err := time.ParseDuration(cc.TestTimeout); err != nil || d <= 0 {
+			return fmt.Errorf("check %q: test_timeout %q is not a positive Go duration (want e.g. 30m)", name, cc.TestTimeout)
+		}
+	}
+	for envName := range cc.TestEnv {
+		if !envNameRE.MatchString(envName) {
+			return fmt.Errorf("check %q: test_env %q is not a variable name", name, envName)
+		}
+	}
+	for _, ex := range cc.PackageFloorExemptions {
+		if strings.TrimSpace(ex.Reason) == "" {
+			return fmt.Errorf("check %q: package_floor_exemptions entry for %q has no reason — an unexplained lower floor is the silent erosion this check exists to surface", name, ex.Package)
+		}
+	}
+	return nil
 }
 
 // validateAnalysisCheck requires an enabled deadcode or nilaway check to pin its

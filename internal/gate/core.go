@@ -114,6 +114,7 @@ func Plan(cfg *Config, runTier Tier, skip []string) []PlanEntry {
 // error (could not run its command).
 func Run(ctx context.Context, cfg *Config, runTier Tier, env RunEnv, skip []string) ([]Result, bool, error) {
 	checks := selectChecks(cfg, runTier, skip)
+	env.RunTier = runTier
 	out := env.out()
 	results := make([]Result, 0, len(checks))
 	ok := true

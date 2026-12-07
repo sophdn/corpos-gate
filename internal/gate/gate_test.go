@@ -44,6 +44,13 @@ func (f *fakeRunner) env(root string) RunEnv {
 	return RunEnv{RepoRoot: root, Run: f.run, Out: io.Discard}
 }
 
+// prePushEnv is env("/repo") for a gate RUNNING at pre-push, as Run sets it.
+func (f *fakeRunner) prePushEnv() RunEnv {
+	e := f.env("/repo")
+	e.RunTier = TierPrePush
+	return e
+}
+
 // ── tier ────────────────────────────────────────────────────────────────
 
 func TestTierIncludes(t *testing.T) {
@@ -636,7 +643,7 @@ func TestCoverageRace(t *testing.T) {
 	// Race enabled → test command carries -race alongside -coverprofile.
 	cfgRace := goCfg(map[string]CheckConfig{"coverage": {Enabled: true, Tier: "pre-push", Floor: 66, Scope: "./...", Race: true}})
 	fRace := &fakeRunner{respond: coverResp}
-	findCheck(t, GoChecks(cfgRace), "coverage").Run(context.Background(), fRace.env("/repo"))
+	findCheck(t, GoChecks(cfgRace), "coverage").Run(context.Background(), fRace.prePushEnv())
 	testCall := fRace.calls[0]
 	if !containsArg(testCall.args, "-race") {
 		t.Fatalf("coverage with Race=true should include -race: %+v", testCall.args)
@@ -653,7 +660,7 @@ func TestCoverageRace(t *testing.T) {
 	// Race disabled → no -race.
 	cfgNoRace := goCfg(map[string]CheckConfig{"coverage": {Enabled: true, Tier: "pre-push", Floor: 66, Scope: "./..."}})
 	fNoRace := &fakeRunner{respond: coverResp}
-	findCheck(t, GoChecks(cfgNoRace), "coverage").Run(context.Background(), fNoRace.env("/repo"))
+	findCheck(t, GoChecks(cfgNoRace), "coverage").Run(context.Background(), fNoRace.prePushEnv())
 	if containsArg(fNoRace.calls[0].args, "-race") {
 		t.Fatalf("coverage with Race unset should omit -race: %+v", fNoRace.calls[0].args)
 	}
@@ -664,14 +671,14 @@ func TestTestCheckRace(t *testing.T) {
 	// Race enabled → `test -tags sqlite_fts5 -race ./...`.
 	cfgRace := goCfg(map[string]CheckConfig{"test": {Enabled: true, Tier: "pre-push", Race: true}})
 	fRace := &fakeRunner{}
-	findCheck(t, GoChecks(cfgRace), "test").Run(context.Background(), fRace.env("/repo"))
+	findCheck(t, GoChecks(cfgRace), "test").Run(context.Background(), fRace.prePushEnv())
 	if want := "test -tags sqlite_fts5 -race ./..."; strings.Join(fRace.calls[0].args, " ") != want {
 		t.Fatalf("test with Race=true args = %q, want %q", strings.Join(fRace.calls[0].args, " "), want)
 	}
 	// Race disabled → no -race.
 	cfgNoRace := goCfg(map[string]CheckConfig{"test": {Enabled: true, Tier: "pre-push"}})
 	fNoRace := &fakeRunner{}
-	findCheck(t, GoChecks(cfgNoRace), "test").Run(context.Background(), fNoRace.env("/repo"))
+	findCheck(t, GoChecks(cfgNoRace), "test").Run(context.Background(), fNoRace.prePushEnv())
 	if want := "test -tags sqlite_fts5 ./..."; strings.Join(fNoRace.calls[0].args, " ") != want {
 		t.Fatalf("test with Race unset args = %q, want %q", strings.Join(fNoRace.calls[0].args, " "), want)
 	}
@@ -791,7 +798,7 @@ func TestPreCommitRaceSkipsWhenNoChange(t *testing.T) {
 func TestPrePushRaceRunsWholeTree(t *testing.T) {
 	cfg := goCfg(map[string]CheckConfig{"test": {Enabled: true, Tier: "pre-push", Race: true}})
 	f := &fakeRunner{}
-	findCheck(t, GoChecks(cfg), "test").Run(context.Background(), f.env("/repo"))
+	findCheck(t, GoChecks(cfg), "test").Run(context.Background(), f.prePushEnv())
 	if want := "test -tags sqlite_fts5 -race ./..."; strings.Join(f.calls[0].args, " ") != want {
 		t.Fatalf("pre-push race args = %q, want %q", strings.Join(f.calls[0].args, " "), want)
 	}

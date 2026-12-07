@@ -10,6 +10,7 @@
 //	corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
 //	corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
 //	corpos-gate scan [--repos <a,b>] [--out <dir>] [--top N] [--config <path>]
+//	corpos-gate coverage [--config <path>] [--base <ref>]
 //
 // With no --config, gate.yml is found by walking up from the current
 // directory, then falling back to `git rev-parse --show-toplevel`.
@@ -110,6 +111,8 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdLangpolicy(rest, stdout, stderr)
 	case "scan":
 		return cmdScan(rest, stdout, stderr)
+	case "coverage":
+		return cmdCoverage(rest, stdout, stderr)
 	case "version", "-version", "--version":
 		fmt.Fprint(stdout, versionLine())
 		return 0
@@ -133,6 +136,7 @@ Usage:
   corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
   corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
   corpos-gate scan [--repos <a,b>] [--out <dir>] [--top N] [--config <path>]
+  corpos-gate coverage [--config <path>] [--base <ref>]
   corpos-gate version
 
   run        execute the check plan for the tier; exit 1 on any failure.
@@ -151,6 +155,10 @@ Usage:
              .language-policy.toml; needs no gate.yml
   scan       write a ranked optimization report (duplication, findings,
              hotspots); on demand, not a gate tier
+  coverage   diff-coverage report (go stack): for the packages your changes
+             affect, each one's coverage and margin against its per-package
+             floor or exemption, plus the uncovered statements on lines changed
+             versus --base (default main); exit 1 when a package is below floor
   version    print the build SHA + build time of this binary
 
   tiers are a superset: ci ⊃ pre-push ⊃ pre-commit

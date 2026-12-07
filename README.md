@@ -1,6 +1,6 @@
-# corpos-gate
+| The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, `scan`, `coverage`, and `version`# corpos-gate
 
-A stack-agnostic gate orchestrator. You describe a repo's quality gate once, as
+A stack-agnostic gate orchestrator, and the diff-coverage report. You describe a repo's quality gate once, as
 data in a `gate.yml`, and one tool runs it: formatting, vetting, linting,
 building, tests, a coverage floor, and a vulnerability scan. It drives the
 repo's own tools — `gofmt` and `go test` for Go, `tsc`, `eslint`, and `vitest`
@@ -71,8 +71,8 @@ what it detected and where each threshold came from.
 check's command construction is unit-tested with a fake runner that records the
 calls and spawns no process. The external dependencies are a YAML parser
 and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
-and per-package (currently 97.7% overall; `internal/gate` 98.3%,
-`cmd/corpos-gate` 96.6%, `internal/scan` 97.8%, `internal/gitenv` and
+and per-package (currently 98.1% overall; `internal/gate` 98.7%,
+`cmd/corpos-gate` 96.7%, `internal/scan` 97.8%, `internal/gitenv` and
 `internal/langpolicy` 100%). Reproduce with:
 
 ```sh
@@ -166,7 +166,8 @@ pass, keyed on everything that decides the verdict:
 - the gate binary itself (with its version stamps blanked, so a rebuild of the
   same source matches);
 - the tier and the set of skipped checks;
-- the values of the environment variables custom checks declare (see below).
+- the values of the environment variables custom checks declare, and of the
+  variables the coverage check's `test_env` names (see below).
 
 A later run with the same key prints `cached PASS` and exits 0 without running
 a check. A pass at a wider tier satisfies a narrower one: a `pre-push` pass
@@ -223,6 +224,46 @@ A custom check that exits 0 and prints a line starting with `GATE-SKIP:`
 reports `SKIP` instead of `PASS`, with the rest of that line as the reason.
 A skip is never cached, because why a script skipped (a missing tool, say)
 is outside the cache key. A non-zero exit is still a failure, marker or not.
+
+### Go coverage settings
+
+The Go `coverage` check runs `go test -coverprofile` over its `scope` and fails
+below `floor` (the aggregate) or, with `package_floor`, when any one package is
+below it. A package that legitimately sits lower goes in
+`package_floor_exemptions` with its own floor and a reason; a reasonless
+exemption is a config error. Four more keys tune the run:
+
+```yaml
+checks:
+  coverage:
+    enabled: true
+    tier: pre-commit
+    floor: 95
+    package_floor: 95
+    scope: "./..."
+    changed_scope: true            # pre-commit runs cover changed packages + dependents
+    always_include: [./internal/guard]  # packages every scoped run also covers
+    test_timeout: 30m              # passed as go test -timeout
+    test_env: { LIB_PATH: "{root}/vendor/lib.so" }
+```
+
+- `changed_scope` narrows a run to the changed Go packages plus every package
+  that imports one, so a one-package commit does not pay for the whole suite.
+  On a scoped run the aggregate floor is deferred to the full run and the
+  per-package floor still applies; with no Go change the check reports `SKIP`.
+- `always_include` names packages every scoped run also covers, whatever
+  changed: tests that live in one package but scan every Go file.
+- `test_timeout` is passed to `go test` as `-timeout`. A package that runs past
+  it is reported as a timeout naming the package, not as a failed test.
+- `test_env` sets variables for the coverage run when the environment leaves
+  them unset; a value the caller exports wins. `{root}` expands to the repo
+  root. The names join the verdict cache key.
+
+The narrowing follows the tier the gate **runs** at, not the tier the check is
+registered at: `changed_scope` and the `race` narrowing of the `test` and
+`coverage` checks apply only to a `pre-commit` run. A `pre-push` or `ci` run of
+the same check covers its full scope, so a merge gate or CI checkout with no
+working-tree changes still runs the whole suite.
 
 ## Standalone checks
 
@@ -352,6 +393,25 @@ scan:
 jscpd is installed on the host rather than as a project dependency:
 `npm install -g --ignore-scripts jscpd@5.3.2`. The scan checks
 `jscpd --version` against the pin and stops on a mismatch.
+
+## Diff coverage: `corpos-gate coverage`
+
+```sh
+corpos-gate coverage [--config <path>] [--base <ref>]
+```
+
+`coverage` measures what a branch changed, so an author near the floor sees the
+margin and the uncovered lines in one run. It takes every change since the
+merge-base with `--base` (default `main`): committed, staged, unstaged and
+untracked. It scopes the run the way `changed_scope` does, to the changed
+packages plus their dependents, and runs one cover profile. For each package it
+prints the coverage, the floor (`package_floor`, else `floor`, with an exemption
+marked `*`), the margin, and how many more statements need covering to reach the
+floor. Then it lists the uncovered statements on changed lines as
+`file:start-end` ranges.
+
+It exits 0 when every affected package meets its floor and 1 when one does not
+or the run failed; a usage error exits 2. It supports the `go` stack only.
 
 ## Demo
 

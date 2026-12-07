@@ -27,10 +27,7 @@ func TestPackagesBelowFloor_CatchesPackageMaskedByAggregate(t *testing.T) {
 		[3]any{"m/internal/bad/a.go", 5, 1},
 		[3]any{"m/internal/bad/b.go", 5, 0},
 	)
-	below, err := packagesBelowFloor(p, 95, nil)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, nil)
 	if len(below) != 1 {
 		t.Fatalf("expected exactly the one bad package, got %+v", below)
 	}
@@ -51,10 +48,7 @@ func TestPackagesBelowFloor_IsStatementWeightedNotFunctionAveraged(t *testing.T)
 		[3]any{"m/internal/pkg/big.go", 297, 1}, // large, covered
 		[3]any{"m/internal/pkg/tiny.go", 3, 0},  // small, uncovered
 	)
-	below, err := packagesBelowFloor(p, 95, nil)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, nil)
 	if len(below) != 0 {
 		t.Errorf("99%% statement coverage must pass a 95%% floor; a function-averaged "+
 			"reading would have wrongly failed it: %+v", below)
@@ -66,10 +60,7 @@ func TestPackagesBelowFloor_AllPassing(t *testing.T) {
 		[3]any{"m/internal/a/x.go", 100, 1},
 		[3]any{"m/internal/b/y.go", 100, 1},
 	)
-	below, err := packagesBelowFloor(p, 95, nil)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, nil)
 	if len(below) != 0 {
 		t.Errorf("expected none below floor, got %+v", below)
 	}
@@ -80,10 +71,7 @@ func TestPackagesBelowFloor_SortsWorstFirst(t *testing.T) {
 		[3]any{"m/internal/mid/a.go", 5, 1}, [3]any{"m/internal/mid/b.go", 5, 0}, // 50%
 		[3]any{"m/internal/worst/a.go", 1, 1}, [3]any{"m/internal/worst/b.go", 9, 0}, // 10%
 	)
-	below, err := packagesBelowFloor(p, 95, nil)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, nil)
 	if len(below) != 2 || below[0].Package != "m/internal/worst" {
 		t.Fatalf("expected worst-first ordering, got %+v", below)
 	}
@@ -96,20 +84,14 @@ func TestPackagesBelowFloor_ExemptionAppliesItsOwnFloor(t *testing.T) {
 		[3]any{"m/internal/thin/a.go", 8, 1}, [3]any{"m/internal/thin/b.go", 2, 0}, // 80%
 	)
 	ex := []PackageExemption{{Package: "m/internal/thin", Floor: 75, Reason: "thin wrapper, integration-tested"}}
-	below, err := packagesBelowFloor(p, 95, ex)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, ex)
 	if len(below) != 0 {
 		t.Errorf("80%% should pass an exempted floor of 75: %+v", below)
 	}
 
 	// Below even the exempted floor -> still reported, against that floor.
 	ex[0].Floor = 90
-	below, err = packagesBelowFloor(p, 95, ex)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below = packagesBelowFloor(p, 95, ex)
 	if len(below) != 1 || below[0].Floor != 90 {
 		t.Fatalf("expected a failure judged against the exempted floor 90, got %+v", below)
 	}
@@ -123,10 +105,7 @@ func TestPackagesBelowFloor_ExemptionSupportsPrefixAndPrefersSpecific(t *testing
 		{Package: "m/internal/gen/...", Floor: 50, Reason: "generated"},
 		{Package: "m/internal/gen/sub", Floor: 5, Reason: "generated, fully untested"},
 	}
-	below, err := packagesBelowFloor(p, 95, ex)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, ex)
 	if len(below) != 0 {
 		t.Errorf("the exact-match exemption (floor 5) should win over the prefix (50): %+v", below)
 	}
@@ -135,8 +114,7 @@ func TestPackagesBelowFloor_ExemptionSupportsPrefixAndPrefersSpecific(t *testing
 // A reasonless exemption is a config error, not a quiet pass — otherwise the
 // exemption list becomes the new place coverage silently erodes.
 func TestPackagesBelowFloor_RejectsExemptionWithNoReason(t *testing.T) {
-	p := prof([3]any{"m/internal/a/x.go", 1, 1})
-	_, err := packagesBelowFloor(p, 95, []PackageExemption{{Package: "m/internal/a", Floor: 10}})
+	err := validateCheck("coverage", CheckConfig{Tier: "pre-push", PackageFloorExemptions: []PackageExemption{{Package: "m/internal/a", Floor: 10}}})
 	if err == nil {
 		t.Fatal("expected an error for a reasonless exemption")
 	}
@@ -148,10 +126,7 @@ func TestPackagesBelowFloor_RejectsExemptionWithNoReason(t *testing.T) {
 // A package with zero statements must not read as 0%.
 func TestPackagesBelowFloor_IgnoresZeroStatementPackages(t *testing.T) {
 	p := prof([3]any{"m/internal/empty/doc.go", 0, 0})
-	below, err := packagesBelowFloor(p, 95, nil)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 95, nil)
 	if len(below) != 0 {
 		t.Errorf("a statement-free package must not be reported as 0%%: %+v", below)
 	}
@@ -160,10 +135,7 @@ func TestPackagesBelowFloor_IgnoresZeroStatementPackages(t *testing.T) {
 // Absent config (floor 0) is aggregate-only — the prior behavior.
 func TestPackagesBelowFloor_ZeroFloorReportsNothing(t *testing.T) {
 	p := prof([3]any{"m/internal/a/x.go", 1, 0})
-	below, err := packagesBelowFloor(p, 0, nil)
-	if err != nil {
-		t.Fatalf("packagesBelowFloor: %v", err)
-	}
+	below := packagesBelowFloor(p, 0, nil)
 	if len(below) != 0 {
 		t.Errorf("floor 0 gates nothing, got %+v", below)
 	}

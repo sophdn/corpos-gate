@@ -64,6 +64,13 @@ type RunEnv struct {
 	LookupTool func(name string) (string, bool)
 	// Out receives the per-check progress lines. nil → os.Stdout.
 	Out io.Writer
+	// RunTier is the tier the gate is RUNNING at, as distinct from the tier a
+	// check is registered at. Run sets it. Changed-package scoping (coverage
+	// changed_scope, the race narrowing) applies only to a pre-commit RUN: a
+	// check registered at pre-commit still covers its full scope when the gate
+	// runs at pre-push or ci (a merge gate, CI). The zero value is pre-commit,
+	// the scoped behavior, for callers that run a check directly.
+	RunTier Tier
 	// KeepGoing disables fail-fast: when true, Run executes every
 	// selected check instead of stopping at the first failure. The
 	// zero value (false) is the default fail-fast behavior.

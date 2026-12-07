@@ -92,21 +92,6 @@ func TestRunCoveragePerPackageFloorAllPass(t *testing.T) {
 	}
 }
 
-// TestRunCoveragePerPackageExemptionError proves a reasonless exemption surfaces
-// as a check failure through runCoverage (not just the direct helper).
-func TestRunCoveragePerPackageExemptionError(t *testing.T) {
-	profile := prof([3]any{"m/internal/a/x.go", 10, 1})
-	cfg := goCfg(map[string]CheckConfig{"coverage": {
-		Enabled: true, Tier: "pre-push", Floor: 95, PackageFloor: 95, Scope: "./...",
-		PackageFloorExemptions: []PackageExemption{{Package: "m/internal/a", Floor: 10}}, // no reason
-	}})
-	f := &fakeRunner{respond: coverResponder(profile, "total:\t(statements)\t100.0%\n", 0, 0)}
-	r := findCheck(t, GoChecks(cfg), "coverage").Run(context.Background(), f.env("/repo"))
-	if r.OK || !strings.Contains(r.Output, "no reason") {
-		t.Fatalf("a reasonless exemption must fail the check with a clear message: %+v", r)
-	}
-}
-
 // TestRunCoverageToolCoverNonZero proves a non-zero `go tool cover` fails the
 // check with a clear message.
 func TestRunCoverageToolCoverNonZero(t *testing.T) {
