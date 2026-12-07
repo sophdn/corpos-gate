@@ -7,6 +7,8 @@
 //	corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>] [--list]
 //	corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>]
 //	corpos-gate init [dir]
+//	corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
+//	corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
 //
 // With no --config, gate.yml is found by walking up from the current
 // directory, then falling back to `git rev-parse --show-toplevel`.
@@ -100,6 +102,10 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 		return cmdPlan(rest, stdout, stderr)
 	case "init":
 		return cmdInit(rest, stdout, stderr)
+	case "secrets":
+		return cmdSecrets(rest, stdout, stderr)
+	case "langpolicy":
+		return cmdLangpolicy(rest, stdout, stderr)
 	case "version", "-version", "--version":
 		fmt.Fprint(stdout, versionLine())
 		return 0
@@ -120,12 +126,19 @@ Usage:
   corpos-gate run  --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>] [--list]
   corpos-gate plan --tier=pre-commit|pre-push|ci [--config <path>] [--skip <a,b>]
   corpos-gate init [dir]
+  corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
+  corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
   corpos-gate version
 
-  run     execute the check plan for the tier; exit 1 on any failure
-  plan    print the resolved ordered check plan without executing
-  init    install gate-only hooks + a starter gate.yml into a repo (idempotent)
-  version print the build SHA + build time of this binary
+  run        execute the check plan for the tier; exit 1 on any failure
+  plan       print the resolved ordered check plan without executing
+  init       install gate-only hooks + a starter gate.yml into a repo (idempotent)
+  secrets    scan the staged diff (or, with --history, every commit) for secrets
+             and denylisted terms; needs no gate.yml. The denylist may live
+             outside the repo (absolute or ~/ path, or $CORPOS_GATE_PII_DENYLIST)
+  langpolicy check the staged diff (or, with --all, every tracked file) against
+             .language-policy.toml; needs no gate.yml
+  version    print the build SHA + build time of this binary
 
   tiers are a superset: ci ⊃ pre-push ⊃ pre-commit
   --skip  comma-separated check names to omit from the plan (e.g. --skip=vuln)

@@ -69,10 +69,10 @@ what it detected and where each threshold came from.
 
 **A sans-IO core.** The orchestrator injects the command runner, so every
 check's command construction is unit-tested with a fake runner that records the
-calls and spawns no process. The one external dependency is a YAML parser. The
-suite holds itself to a 95% coverage floor, aggregate and per-package (currently
-97.6% overall; `internal/gate` 98.1%, `cmd/corpos-gate` 95.7%, `internal/gitenv`
-100%). Reproduce with:
+calls and spawns no process. The external dependencies are a YAML parser
+and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
+and per-package (currently 97.7% overall; `internal/gate` 98.1%,
+`cmd/corpos-gate` 96.1%, `internal/gitenv` and `internal/langpolicy` 100%). Reproduce with:
 
 ```sh
 go test ./... -coverprofile=cover.out && go tool cover -func=cover.out | tail -1
@@ -127,6 +127,74 @@ corpos-gate run  --tier=pre-commit
 Emergency bypass is git-native (`git commit --no-verify`); the hooks do nothing
 to defeat it.
 
+## Standalone checks
+
+Two checks also run as their own subcommands. Neither needs a `gate.yml`, so a
+repo whose stack corpos-gate has no adapter for (a Godot or Rust repo, say) can
+still call them from a plain pre-commit hook.
+
+### `corpos-gate secrets`
+
+```sh
+corpos-gate secrets [--root <dir>] [--denylist <path>] [--history]
+```
+
+Scans the lines the staged diff adds for secrets (private keys and common
+provider tokens) and for the terms in a denylist, one regular expression per
+line, matched case-insensitively. It exits 1 on a hit and 0 otherwise. Append
+`pii-allow` to a line to waive a false positive.
+
+The denylist comes from `--denylist`, else `$CORPOS_GATE_PII_DENYLIST`, else the
+repo's own `.pii-denylist`. It may be an absolute or `~/` path outside the repo.
+That is what a public repo needs: the private terms it must never publish cannot
+be committed into it, so they live in a file elsewhere. A missing denylist
+prints a warning, and the scan checks secret patterns only.
+
+`--history` scans every commit reachable from any ref instead of the staged
+diff: each commit message and every line any commit added. Run it once before a
+repo's first public push, since a clean tree can still carry a private term in
+its history.
+
+### `corpos-gate langpolicy`
+
+```sh
+corpos-gate langpolicy [--root <dir>] [--config <policy-path>] [--all]
+```
+
+Reads `.language-policy.toml` at the repo root and fails a commit that adds a
+code file in a language the policy does not allow at that path. A repo with no
+policy file is skipped. An edit to a file that already broke the policy is
+reported as advisory and does not fail, so an existing repo can adopt the
+policy before it is fully cleaned up. `--all` checks every tracked file as if
+it were new: the whole-tree check that passes only once no disallowed file
+remains.
+
+```toml
+schema_version = 1
+
+[[primary]]            # one or more; no paths means the whole repo
+language = "go"
+
+[[sanctioned]]         # a secondary language the platform forces
+language = "shell"
+role = "ci-glue"       # split-component, notebook, or ci-glue
+paths = ["scripts/**"]
+reason = "hook and CI entry points"
+
+[[frozen]]             # a sealed tree: existing files pass, new files fail
+path = "legacy/**"
+reason = "kept for reproducibility"
+
+[[exception]]          # one kept file, with its justification
+path = "tools/convert.py"
+language = "python"
+justification = "the only maintained parser for this format is in Python"
+```
+
+The language of a file comes from its extension. Config, markup and data files
+are never code, and neither are JS/TS tooling configs such as
+`eslint.config.js`.
+
 ## Demo
 
 `examples/demo.sh` needs nothing but Go and the built binary. It creates
@@ -149,8 +217,9 @@ PATH="/tmp:$PATH" ./examples/demo.sh
 | Package | What it holds |
 |---|---|
 | `internal/gate` | The orchestrator: config parsing, the tier model, the check plan, the Go/TypeScript/Python adapters, the stack-agnostic git checks, and the declarative rule checks. |
+| `internal/langpolicy` | The language-policy checker: parses `.language-policy.toml` and decides, per committed file, whether its language is allowed there. Pure, no IO. |
 | `internal/gitenv` | One definition of the git-environment scrubbing every git-invoking call needs, so a command runs against the directory it names. |
-| `cmd/corpos-gate` | The CLI: `run`, `plan`, and `init`. |
+| `cmd/corpos-gate` | The CLI: `run`, `plan`, `init`, `secrets`, `langpolicy`, and `version`. |
 
 ## Provenance
 

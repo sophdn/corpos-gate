@@ -27,6 +27,11 @@ type fakeRunner struct {
 	respond func(name string, args []string) (string, int, error)
 }
 
+// replying is a fakeRunner whose every command returns (out, code, err).
+func replying(out string, code int, err error) *fakeRunner {
+	return &fakeRunner{respond: func(_ string, _ []string) (string, int, error) { return out, code, err }}
+}
+
 func (f *fakeRunner) run(_ context.Context, dir, name string, args ...string) (string, int, error) {
 	f.calls = append(f.calls, recordedCall{dir: dir, name: name, args: append([]string(nil), args...)})
 	if f.respond != nil {

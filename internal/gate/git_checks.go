@@ -292,58 +292,216 @@ var secretPatterns = []secretPattern{
 // skipped. Fast → best declared at the pre-commit tier.
 func newSecretsCheck(cc CheckConfig) Check {
 	tier := tierOf(cc.Tier)
-	denylistFile := cc.Denylist
-	if denylistFile == "" {
-		denylistFile = defaultDenylistFile
-	}
 	return funcCheck{"secrets", tier, func(ctx context.Context, env RunEnv) Result {
-		start := time.Now()
-		res := Result{Name: "secrets", Tier: tier}
-		diff, code, err := env.runner()(ctx, env.RepoRoot, "git",
-			"diff", "--cached", "-U0", "--diff-filter=ACM", "--",
-			".", ":(exclude)"+denylistFile, ":(exclude).pii-allow")
-		if err != nil {
-			res.Err = err
-			res.Duration = time.Since(start)
-			return res
-		}
-		if code != 0 {
-			// A non-zero git diff here is an infra fault (not a diff result);
-			// surface it rather than silently passing.
-			res.Duration = time.Since(start)
-			res.Output = "git diff --cached failed:\n" + diff
-			return res
-		}
-		added := addedScanLines(diff)
-		var hits []string
-		for _, sp := range secretPatterns {
-			for _, ln := range added {
-				if sp.re.MatchString(ln.text) {
-					hits = append(hits, fmt.Sprintf("[secret ~ %s] %d: %s", sp.label, ln.num, ln.text))
-				}
-			}
-		}
-		for _, term := range denylistTerms(env, denylistFile) {
-			re, cerr := regexp.Compile("(?i)" + term)
-			if cerr != nil {
-				continue // a malformed denylist line is skipped, not fatal
-			}
-			for _, ln := range added {
-				if re.MatchString(ln.text) {
-					hits = append(hits, fmt.Sprintf("[pii ~ %s] %d: %s", term, ln.num, ln.text))
-				}
-			}
-		}
-		res.Duration = time.Since(start)
-		if len(hits) > 0 {
-			res.OK = false
-			res.Output = "possible secret / PII in staged changes:\n" + strings.Join(hits, "\n") +
-				"\nIf this is a false positive: append '" + waiverMarker + "' to the line, or refine " + denylistFile + "."
-			return res
-		}
-		res.OK = true
+		res := stagedSecrets(ctx, env, cc.Denylist)
+		res.Tier = tier
 		return res
 	}}
+}
+
+// StagedSecrets runs the secrets check over the staged diff on its own, for
+// repos that gate without a gate.yml (`corpos-gate secrets`). denylist is a
+// repo-relative, absolute or ~/ path; "" means the repo's .pii-denylist.
+func StagedSecrets(ctx context.Context, env RunEnv, denylist string) Result {
+	return stagedSecrets(ctx, env, denylist)
+}
+
+// resolveDenylist returns the denylist's absolute path and, when it lives in
+// the repo, its repo-relative path (the pathspec the scan excludes so the list
+// never matches itself). An absolute or ~/ path lives OUTSIDE the repo: that
+// is how a public repo is checked against private terms without committing
+// them.
+func resolveDenylist(root, file string) (abs, rel string) {
+	if file == "" {
+		file = defaultDenylistFile
+	}
+	if strings.HasPrefix(file, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, file[2:]), ""
+		}
+	}
+	if filepath.IsAbs(file) {
+		return file, ""
+	}
+	return filepath.Join(root, file), file
+}
+
+// DenylistPath is the absolute path the secrets check reads for denylist
+// (repo-relative, absolute or ~/; "" means .pii-denylist).
+func DenylistPath(root, denylist string) string {
+	abs, _ := resolveDenylist(root, denylist)
+	return abs
+}
+
+// configExcludes are the guard's own config files, never scanned.
+var configExcludes = []string{".pii-allow", ".publish-scrub-map"}
+
+func stagedSecrets(ctx context.Context, env RunEnv, denylist string) Result {
+	start := time.Now()
+	res := Result{Name: "secrets"}
+	denyAbs, denyRel := resolveDenylist(env.RepoRoot, denylist)
+	args := []string{"diff", "--cached", "-U0", "--diff-filter=ACM", "--", "."}
+	if denyRel != "" {
+		args = append(args, ":(exclude)"+denyRel)
+	}
+	for _, x := range configExcludes {
+		args = append(args, ":(exclude)"+x)
+	}
+	diff, code, err := env.runner()(ctx, env.RepoRoot, "git", args...)
+	if err != nil {
+		res.Err = err
+		res.Duration = time.Since(start)
+		return res
+	}
+	if code != 0 {
+		// A non-zero git diff here is an infra fault (not a diff result);
+		// surface it rather than silently passing.
+		res.Duration = time.Since(start)
+		res.Output = "git diff --cached failed:\n" + diff
+		return res
+	}
+	rules := compileScanRules(denylistTerms(denyAbs))
+	var hits []string
+	for _, ln := range addedScanLines(diff) {
+		for _, label := range rules.match(ln.text) {
+			hits = append(hits, fmt.Sprintf("[%s] %d: %s", label, ln.num, ln.text))
+		}
+	}
+	res.Duration = time.Since(start)
+	if len(hits) > 0 {
+		refine := "the denylist"
+		if denyRel != "" {
+			refine = denyRel
+		}
+		res.OK = false
+		res.Output = "possible secret / PII in staged changes:\n" + strings.Join(hits, "\n") +
+			"\nIf this is a false positive: append '" + waiverMarker + "' to the line, or refine " + refine + "."
+		return res
+	}
+	res.OK = true
+	return res
+}
+
+// scanRules is the compiled secret patterns plus denylist terms.
+type scanRules struct {
+	labels []string
+	res    []*regexp.Regexp
+}
+
+// compileScanRules pairs every secret pattern with its label, then every
+// denylist term (case-insensitive). A malformed term is skipped, not fatal.
+func compileScanRules(terms []string) scanRules {
+	var r scanRules
+	for _, sp := range secretPatterns {
+		r.labels = append(r.labels, "secret ~ "+sp.label)
+		r.res = append(r.res, sp.re)
+	}
+	for _, term := range terms {
+		re, err := regexp.Compile("(?i)" + term)
+		if err != nil {
+			continue
+		}
+		r.labels = append(r.labels, "pii ~ "+term)
+		r.res = append(r.res, re)
+	}
+	return r
+}
+
+// match returns the label of every rule the line matches.
+func (r scanRules) match(line string) []string {
+	var out []string
+	for i, re := range r.res {
+		if re.MatchString(line) {
+			out = append(out, r.labels[i])
+		}
+	}
+	return out
+}
+
+// historyCommitMarker starts each commit's header in HistorySecrets' git log
+// output. The leading record-separator byte cannot appear in a commit message
+// line by accident.
+const historyCommitMarker = "\x1ecommit "
+
+// maxHistoryHits caps how many hits the history report prints.
+const maxHistoryHits = 200
+
+// HistorySecrets scans EVERY commit reachable from any ref — each commit
+// message and every line any commit added — for secrets and denylist terms.
+// Run it once before a repo's first public push: the staged check only sees
+// new commits, and a cleaned tree can still carry private names in history.
+// The denylist file itself and the waiver marker are honored as in the staged
+// check.
+func HistorySecrets(ctx context.Context, env RunEnv, denylist string) Result {
+	start := time.Now()
+	res := Result{Name: "secrets-history"}
+	denyAbs, denyRel := resolveDenylist(env.RepoRoot, denylist)
+	out, code, err := env.runner()(ctx, env.RepoRoot, "git",
+		"log", "--all", "-p", "-U0", "--no-color", "--no-ext-diff", "--format=%x1ecommit %H%n%B")
+	res.Duration = time.Since(start)
+	if err != nil {
+		res.Err = err
+		return res
+	}
+	if code != 0 {
+		res.Output = "git log failed:\n" + out
+		return res
+	}
+	skip := map[string]bool{defaultDenylistFile: true}
+	if denyRel != "" {
+		skip[denyRel] = true
+	}
+	for _, x := range configExcludes {
+		skip[x] = true
+	}
+	rules := compileScanRules(denylistTerms(denyAbs))
+	var hits []string
+	sha, file, inMsg := "", "", false
+	for _, raw := range strings.Split(out, "\n") {
+		var text, where string
+		switch {
+		case strings.HasPrefix(raw, historyCommitMarker):
+			sha, file, inMsg = strings.TrimSpace(strings.TrimPrefix(raw, historyCommitMarker)), "", true
+			if len(sha) > 12 {
+				sha = sha[:12]
+			}
+			continue
+		case strings.HasPrefix(raw, "diff --git "):
+			inMsg = false
+			if i := strings.LastIndex(raw, " b/"); i >= 0 {
+				file = raw[i+3:]
+			}
+			continue
+		case inMsg:
+			text, where = raw, "commit message"
+		case strings.HasPrefix(raw, "+") && !strings.HasPrefix(raw, "+++ ") && !skip[file]:
+			text, where = raw[1:], file
+		default:
+			continue
+		}
+		if strings.Contains(text, waiverMarker) {
+			continue
+		}
+		for _, label := range rules.match(text) {
+			hits = append(hits, fmt.Sprintf("%s %s: [%s] %s", sha, where, label, strings.TrimSpace(text)))
+		}
+	}
+	res.Duration = time.Since(start)
+	if len(hits) == 0 {
+		res.OK = true
+		res.Output = "no secret or denylisted term in any commit"
+		return res
+	}
+	report := hits
+	more := ""
+	if len(report) > maxHistoryHits {
+		more = fmt.Sprintf("\n... and %d more", len(report)-maxHistoryHits)
+		report = report[:maxHistoryHits]
+	}
+	res.Output = fmt.Sprintf("%d hit(s) in git history (sha, file or commit message, rule, text):\n", len(hits)) +
+		strings.Join(report, "\n") + more +
+		"\nRewrite or drop these commits before the first public push; a waiver does not remove what history already holds."
+	return res
 }
 
 // scanLine is one staged-added line: its 1-based position in the added set and
@@ -377,8 +535,8 @@ func addedScanLines(diff string) []scanLine {
 // denylistTerms reads the repo-local denylist regexes (one per line, blank
 // lines and `#` comments ignored). A missing file yields no terms — that
 // dimension of the guard is simply off, which is the documented default.
-func denylistTerms(env RunEnv, file string) []string {
-	data, err := os.ReadFile(filepath.Join(env.RepoRoot, file))
+func denylistTerms(path string) []string {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil
 	}
