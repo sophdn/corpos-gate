@@ -271,6 +271,10 @@ var (
 		"static": true, "race": true, "goleak": true,
 		// Go whole-program analyses, each pinned by its own version field.
 		"deadcode": true, "nilaway": true,
+		// Go test-source guards for permission tests run as root: chmod-root-skip
+		// requires a root skip; root-proof-tests, the stricter successor, forbids
+		// both the chmod and the skip. A repo enables one or the other.
+		"chmod-root-skip": true, "root-proof-tests": true,
 	}
 	// coverageMetrics bounds the keys allowed in a coverage check's
 	// `thresholds:` map — the four istanbul/vitest/jest metrics.

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -175,6 +176,7 @@ func runTSCoverage(ctx context.Context, env RunEnv, name string, tier Tier, unit
 	if code != 0 {
 		res.OK = false
 		res.Output = "coverage test run failed:\n" + out
+		res.leadWith(tsCoverageTestFailSummary(out))
 		return res
 	}
 
@@ -321,4 +323,89 @@ func runTSNotApplicable(name string, tier Tier) Result {
 		OK: true, Skipped: true,
 		Output: "not applicable to the TypeScript stack",
 	}
+}
+
+// tsErrorLine matches the first line of a thrown error as vitest and jest print
+// it: "Error: ...", "AssertionError: ...", "TypeError: ...".
+var tsErrorLine = regexp.MustCompile(`^([A-Z][A-Za-z]*)?(Error|Exception): `)
+
+// tsFloorMiss matches a coverage-threshold miss as vitest and jest print it:
+//
+//	ERROR: Coverage for branches (94.87%) does not meet global threshold (95%)
+//	Jest: "global" coverage threshold for lines (90%) not met: 88.1%
+//
+// Either runner exits non-zero for it with every test green, so it must not be
+// summarised as a test failure.
+var (
+	vitestFloorMiss = regexp.MustCompile(`Coverage for (\w+) \(([\d.]+)%\) does not meet (?:global )?threshold \(([\d.]+)%\)`)
+	jestFloorMiss   = regexp.MustCompile(`coverage threshold for (\w+) \(([\d.]+)%\) not met: ([\d.]+)%`)
+)
+
+// tsProjectTag is vitest's workspace-project prefix on a FAIL line ("|server| ").
+var tsProjectTag = regexp.MustCompile(`^\|[^|]+\|\s+`)
+
+// tsCoverageTestFailSummary reads a failed vitest or jest coverage run and
+// returns one line saying why: the first failing tests and the first error, or
+// the coverage thresholds missed when every test passed. Without it a run that
+// failed because a required environment variable was unset showed only
+// "coverage test run failed" above hundreds of lines. vitest prints each
+// failing test twice (summary, then details), so names are deduped.
+func tsCoverageTestFailSummary(out string) string {
+	var tests []string
+	seen := map[string]bool{}
+	firstErr := ""
+	var floor []string
+	for _, line := range strings.Split(ansiEscape.ReplaceAllString(out, ""), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if m := vitestFloorMiss.FindStringSubmatch(trimmed); m != nil {
+			floor = append(floor, fmt.Sprintf("%s %s%% < %s%%", m[1], m[2], m[3]))
+			continue
+		}
+		if m := jestFloorMiss.FindStringSubmatch(trimmed); m != nil {
+			floor = append(floor, fmt.Sprintf("%s %s%% < %s%%", m[1], m[3], m[2]))
+			continue
+		}
+		if rest, ok := strings.CutPrefix(trimmed, "FAIL "); ok {
+			name := tsProjectTag.ReplaceAllString(strings.TrimSpace(rest), "")
+			if name != "" && !seen[name] {
+				seen[name] = true
+				tests = append(tests, name)
+			}
+			continue
+		}
+		if firstErr == "" && tsErrorLine.MatchString(trimmed) {
+			firstErr = truncateRunes(trimmed, 160)
+		}
+	}
+	floorNote := "floor not met: " + strings.Join(floor, ", ")
+	if len(tests) == 0 && firstErr == "" && len(floor) > 0 {
+		return "coverage — " + floorNote
+	}
+	base := "coverage — a TEST failed"
+	if len(floor) == 0 {
+		base += " (not a coverage-floor breach)"
+	}
+	var detail []string
+	if len(tests) > 0 {
+		detail = append(detail, "tests: "+strings.Join(capList(tests, 3), ", "))
+	}
+	if firstErr != "" {
+		detail = append(detail, "first error: "+firstErr)
+	}
+	if len(floor) > 0 {
+		detail = append(detail, floorNote)
+	}
+	if len(detail) == 0 {
+		return base + "; see output"
+	}
+	return base + ": " + strings.Join(detail, "; ")
+}
+
+// truncateRunes cuts s to at most n runes, marking a cut with "…".
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
 }

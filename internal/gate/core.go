@@ -116,6 +116,9 @@ func Run(ctx context.Context, cfg *Config, runTier Tier, env RunEnv, skip []stri
 	checks := selectChecks(cfg, runTier, skip)
 	env.RunTier = runTier
 	out := env.out()
+	for _, w := range goToolchainWarnings(ctx, cfg, env) {
+		fmt.Fprintln(out, w)
+	}
 	results := make([]Result, 0, len(checks))
 	ok := true
 	for _, c := range checks {

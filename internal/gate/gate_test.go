@@ -538,8 +538,14 @@ func TestMutationReportOnly(t *testing.T) {
 		t.Fatalf("mutation should capture tool output: %+v", rOK)
 	}
 	call := fOK.calls[0]
-	if call.name != "/opt/go-mutesting" || call.dir != filepath.Join("/repo", "go") {
-		t.Fatalf("mutation should run resolved go-mutesting in unit dir: %+v", call)
+	// go-mutesting has no build-tag flag and the Runner has no env channel, so
+	// the unit's tags reach scripts/go-mutesting-exec.sh through env(1) as
+	// MUTEST_GO_TAGS; one exec script then serves tagged and untagged repos.
+	if call.name != "env" || call.dir != filepath.Join("/repo", "go") {
+		t.Fatalf("mutation should run through env(1) in the unit dir: %+v", call)
+	}
+	if len(call.args) < 2 || call.args[0] != "MUTEST_GO_TAGS=sqlite_fts5" || call.args[1] != "/opt/go-mutesting" {
+		t.Fatalf("mutation should pass the unit's tags, then run resolved go-mutesting: %+v", call.args)
 	}
 	execArg := filepath.Join("/repo", "scripts", "go-mutesting-exec.sh")
 	if !containsArg(call.args, "--exec="+execArg) {

@@ -27,6 +27,28 @@ type Result struct {
 	Duration   time.Duration // wall-clock time the check took
 }
 
+// begin starts r as the Result of check name at tier and returns the func that
+// stamps r.Duration with the time elapsed since. A check with a named Result
+// return runs `defer res.begin(name, tier)()`, so every return path, including
+// the RETURNED value, is stamped (an unnamed return would copy res before the
+// deferred stamp ran).
+func (r *Result) begin(name string, tier Tier) func() {
+	*r = Result{Name: name, Tier: tier}
+	start := time.Now()
+	return func() { r.Duration = time.Since(start) }
+}
+
+// leadWith puts a one-line failure summary at the top of r.Output, so the
+// first line printed under a failing check says what went wrong and what to
+// do before the raw tool output does. An empty summary changes nothing. The
+// failing checks that call it always carry output, so the summary is always
+// followed by a newline and that output.
+func (r *Result) leadWith(summary string) {
+	if summary != "" {
+		r.Output = summary + "\n" + r.Output
+	}
+}
+
 // CoverageShortfall is one coverage floor a run missed. Package is an import
 // path, or AggregateCoverage for the whole-run total.
 type CoverageShortfall struct {

@@ -16,7 +16,7 @@ import (
 // GoChecks emits enabled checks in this order so a run is reproducible
 // and the plan is legible.
 var goCheckOrder = []string{
-	"format", "vet", "lint", "deadcode", "nilaway", "build", "test", "coverage", "vuln", "mutation",
+	"format", "vet", "lint", "deadcode", "nilaway", "chmod-root-skip", "root-proof-tests", "build", "test", "coverage", "vuln", "mutation",
 }
 
 // GoChecks builds one Check per ENABLED go-stack check in cfg, in the
@@ -52,6 +52,14 @@ func buildGoCheck(name, label string, tier Tier, cc CheckConfig, unit Unit) Chec
 	case "format":
 		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
 			return runFormat(ctx, env, label, tier, unit)
+		}}
+	case "chmod-root-skip":
+		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
+			return runChmodRootSkip(ctx, env, label, tier, unit)
+		}}
+	case "root-proof-tests":
+		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
+			return runRootProofTests(ctx, env, label, tier, unit)
 		}}
 	case "vet":
 		return funcCheck{label, tier, func(ctx context.Context, env RunEnv) Result {
@@ -728,6 +736,9 @@ func runVuln(ctx context.Context, env RunEnv, name string, tier Tier, unit Unit,
 		return res
 	}
 	res.OK = code == 0
+	if !res.OK {
+		res.leadWith(goVulnFailSummary(vulnOut))
+	}
 	return res
 }
 
@@ -737,10 +748,11 @@ func runVuln(ctx context.Context, env RunEnv, name string, tier Tier, unit Unit,
 // Result{OK: true}. Mutation testing surfaces test-net gaps to a human;
 // it is not a pass/fail contract.
 //
-// go-mutesting has no native build-tag support and this module needs
-// `-tags sqlite_fts5`, so the run is driven through a
-// scripts/go-mutesting-exec.sh wrapper in the gated repo, which adds the
-// build tag go-mutesting cannot pass itself. The tool mutates files IN
+// go-mutesting has no native build-tag support, so the run is driven through
+// a scripts/go-mutesting-exec.sh wrapper in the gated repo, which adds
+// `-tags $MUTEST_GO_TAGS` to its `go test` when that is set. The Runner has
+// no env channel, so the unit's gate.yml tags ride in through env(1) as
+// MUTEST_GO_TAGS (empty for an untagged unit). The tool mutates files IN
 // PLACE under the unit dir and re-runs the suite once per mutant, so it is
 // slow and on-demand: keep it `enabled: false` in gate.yml and turn it on
 // deliberately. If the binary is absent the check SKIPs: it is report-only,
@@ -776,8 +788,8 @@ func runMutation(ctx context.Context, env RunEnv, name string, tier Tier, unit U
 	// takes several positional package args, so split scope into one arg each.
 	scopeArgs := strings.Fields(cc.Scope)
 	execScript := filepath.Join(env.RepoRoot, "scripts", "go-mutesting-exec.sh")
-	args := append([]string{"--exec=" + execScript, "--exec-timeout=180"}, scopeArgs...)
-	out, code, err := env.runner()(ctx, unitDir(env, unit), bin, args...)
+	args := append([]string{"MUTEST_GO_TAGS=" + unit.Tags, bin, "--exec=" + execScript, "--exec-timeout=180"}, scopeArgs...)
+	out, code, err := env.runner()(ctx, unitDir(env, unit), "env", args...)
 
 	res := Result{
 		Name: name, Tier: tier, Duration: time.Since(start),

@@ -43,8 +43,9 @@ as mutation testing. A `pre-push` run always includes the pre-commit checks, so
 a check can never be skipped by running a higher tier.
 
 **Per-stack adapters that run the app's own tools.** The Go adapter runs
-`gofmt`, `go vet`, `golangci-lint`, `deadcode`, `nilaway`, `go build`, and
-`go test` with a coverage floor. The TypeScript adapter runs `tsc`, `eslint`, and the project's `vitest`
+`gofmt`, `go vet`, `golangci-lint`, `deadcode`, `nilaway`, a root-proof test
+guard, `go build`, and `go test` with a coverage floor. The TypeScript adapter
+runs `tsc`, `eslint`, and the project's `vitest`
 or `jest`, gating on the four istanbul coverage metrics. The Python adapter runs
 `ruff` and `pytest` with a coverage floor. What happens when a needed tool is
 absent depends on the adapter: the Go and Python adapters report `SKIP` with an
@@ -71,7 +72,7 @@ what it detected and where each threshold came from.
 check's command construction is unit-tested with a fake runner that records the
 calls and spawns no process. The external dependencies are a YAML parser
 and a TOML parser. The suite holds itself to a 95% coverage floor, aggregate
-and per-package (currently 98.1% overall; `internal/gate` 98.7%,
+and per-package (currently 98.1% overall; `internal/gate` 98.8%,
 `cmd/corpos-gate` 96.7%, `internal/scan` 97.8%, `internal/gitenv` and
 `internal/langpolicy` 100%). Reproduce with:
 
@@ -264,6 +265,55 @@ registered at: `changed_scope` and the `race` narrowing of the `test` and
 `coverage` checks apply only to a `pre-commit` run. A `pre-push` or `ci` run of
 the same check covers its full scope, so a merge gate or CI checkout with no
 working-tree changes still runs the whole suite.
+
+### Tests that behave differently as root
+
+Root ignores file permission bits, and CI gates often run as root in a
+container. A test that reaches an error branch by `chmod`-ing a path away fails
+there; the same test behind an `os.Geteuid() == 0` skip passes, but CI loses
+the branches it covered, so a package that meets its floor locally can miss it
+in CI. Two Go checks parse the unit's tracked `_test.go` files; a repo enables
+one or the other:
+
+- `root-proof-tests` fails on an `os.Chmod` to a literal mode that removes the
+  owner's read or write bit, and on any comparison of `os.Geteuid()`,
+  `os.Getuid()` or their `syscall` forms with 0. Its message lists inputs that
+  fail for root too: a dangling symlink, a path under a regular file, a
+  directory where a file is expected, or a function-variable seam.
+- `chmod-root-skip` is the looser form for a repo with such tests still in
+  place: it accepts an owner-locking `chmod` when the enclosing function calls
+  `os.Geteuid()`.
+
+```yaml
+checks:
+  root-proof-tests: { enabled: true, tier: pre-commit }
+```
+
+### Failure diagnostics
+
+Some failures lead their output with one line that says what to do:
+
+- **A stale Go toolchain.** When every reachable `govulncheck` finding is in
+  the standard library and has a fixed release, the `vuln` check's output
+  starts with `vuln — the Go toolchain is behind: <IDs> fixed in goX; set
+  toolchain goX (or later) in go.mod`. Module findings, and standard-library
+  findings with no fixed release, are counted apart, because a toolchain bump
+  does not fix them. The check still fails.
+- **A TypeScript coverage run that exited non-zero.** The output starts with
+  up to three failing tests and the first error line, or, when every test
+  passed and a threshold was missed, `coverage — floor not met: branches
+  94.87% < 95%`.
+
+Before a `stack: go` run, the gate compares each unit's `go env GOVERSION` with
+its `go.mod` `toolchain` directive and prints one warning line when they
+differ: a CI job that installs Go from `go.mod` can then reach a different test
+or `govulncheck` result. The warning never fails the run, and a unit with no
+`toolchain` line is not checked.
+
+The report-only `mutation` check runs `go-mutesting` through
+`scripts/go-mutesting-exec.sh` in the gated repo, and passes the unit's `tags`
+to that script as `MUTEST_GO_TAGS` (empty for an untagged unit), because
+`go-mutesting` cannot pass build tags itself.
 
 ## Standalone checks
 
